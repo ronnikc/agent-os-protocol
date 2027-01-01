@@ -4204,7 +4204,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
   // Phase 59 / Sprint 59.0.2 (`V9-17`) — Desktop Declarative Swarm Protocols & Budgeted Message Bus
   if (
     wave2RouteCtx.path.startsWith('/api/workbench/phase59/') &&
-    await handleDesktopPhase59SwarmProtocolRoutes(wave2RouteCtx, phase59ForWorkspace(), {
+    await handleDesktopPhase59SwarmProtocolRoutes(wave2RouteCtx, phase59ForWorkspace, {
       userDataDir: USER_DATA_DIR,
       repoRoot: REPO_ROOT,
       getActiveWorkspaceDir: () => activeWorkspaceDir,

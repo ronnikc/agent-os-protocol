@@ -700,14 +700,14 @@ const HOSTED_SWARM_PROTOCOLS = [
   {
     protocol: 'hierarchical',
     label: 'Hierarchical',
-    summary: 'Tiered Lead -> Sub-Manager -> Specialist channels with strict ACL scoping (5 msgs, 1 ACL block).',
+    summary: 'Tiered Lead -> Sub-Manager -> Specialist channels with strict ACL scoping (5 messages).',
     outcome: 'consensus_reached',
     winner: 'adopt_regional_outbox_with_canary',
     votes: 4,
     quorum: 3,
     dissent: 1,
     messages: 5,
-    refused: 1,
+    refused: 0,
     guard: '403 RECIPIENT_FORBIDDEN blocked unauthorized direct DM outside specialist ACL.',
     budgets: [
       { id: 'lead-arch', sent: 1, cap: 4 },
@@ -745,7 +745,7 @@ const HOSTED_SWARM_PROTOCOLS = [
     quorum: 3,
     dissent: 1,
     messages: 5,
-    refused: 2,
+    refused: 0,
     guard: '403 FORGED_VOTE_REJECTED & 403 JUDGE_CONFLICT_FORBIDDEN fail closed.',
     budgets: [
       { id: 'advocate-pro', sent: 2, cap: 4 },
@@ -764,7 +764,7 @@ const HOSTED_SWARM_PROTOCOLS = [
     quorum: 2,
     dissent: 1,
     messages: 4,
-    refused: 1,
+    refused: 0,
     guard: '403 ALIAS_VOTE_FORBIDDEN rejected duplicate vote from same principal.',
     budgets: [
       { id: 'worker-alpha', sent: 2, cap: 4 },
@@ -781,6 +781,26 @@ function renderHostedSwarmProtocolsSection(uiState, opts) {
   const live = uiState?.p59LiveStatus;
   const liveErr = uiState?.p59LiveError;
   const liveBusy = Boolean(uiState?.p59LiveBusy);
+  const flow = (live?.runs || []).map(run => {
+    const b = run.busSnapshot;
+    const heading = `<strong>${esc(run.name)} · ${esc(run.protocol)} · ${esc(run.executionMode)}</strong>`;
+    if (!live.canManage || !b) return `<article>${heading}<p>${esc(run.messageCount)} messages · ${esc(run.refusalCount)} blocked</p></article>`;
+    const round = run.rounds[run.rounds.length - 1];
+    const votes = round.votes.filter(v => v.optionId !== 'abstain').length;
+    return `<article>${heading}
+      <p>Round ${esc(run.currentRoundNumber)} · ${esc(votes)}/${esc(round.tuple.quorum)} votes · ${round.finalized ? esc(round.finalized.outcome) + ' · ' + esc(round.finalized.dissent.length) + ' dissenting' : 'Open'}</p>
+      <p>${esc(b.messageCount)}/${esc(b.budgets.maxRunMessages)} messages · ${esc(b.refusalCount)} blocked</p>
+      <progress class="p59-hosted-progress" aria-label="Run message usage" max="${esc(b.budgets.maxRunMessages)}" value="${esc(b.messageCount)}"></progress>
+      <p>${esc(b.spentCostMicroUsd)}/${esc(b.budgets.maxMeteredCostMicroUsd)} µUSD spent${b.hasUncertainReservations ? ' · Reconciliation required' : ''}</p>
+      <strong>Recent sends</strong>
+      ${b.recentFlow.map(m => `<p>R${esc(m.roundNumber)} · ${esc(m.senderAgentId)} → ${esc(m.channelId)} (${esc(m.recipientCount)})</p>`).join('') || '<p>No messages yet</p>'}
+    </article>`;
+  }).join('');
+  const results = (live?.lastComparison?.results || []).map(r => `<article>
+    <strong>${esc(r.protocol)} · ${esc(r.outcome)}</strong>
+    <p>${esc(r.winnerOptionId ?? 'Unresolved')} · ${esc(r.validDistinctVotes)}/${esc(r.quorumRequired)} votes · ${esc(r.dissentCount)} dissenting</p>
+    <p>${esc(r.messageCount)} messages · ${esc(r.refusalCount)} blocked</p>
+  </article>`).join('');
 
   const liveHtml = canReadAuth
     ? `<div class="p59-hosted-live" data-testid="hosted-p59-live-view">
@@ -794,10 +814,12 @@ function renderHostedSwarmProtocolsSection(uiState, opts) {
           live
             ? `<dl class="p58-hosted-kpis" data-testid="hosted-p59-live-kpis">
                 <div><dt>Spend Posture</dt><dd>${esc(live.defaultSpendMode)}</dd></div>
-                <div><dt>Active Runs</dt><dd>${esc(live.runCount)}</dd></div>
+                <div><dt>Runs</dt><dd>${esc(live.runCount)}</dd></div>
                 <div><dt>Access Mode</dt><dd>${live.canManage ? 'Manager' : 'Read-only'}</dd></div>
                 <div><dt>Comparison</dt><dd data-testid="hosted-p59-live-compare-state">${live.lastComparison ? esc(live.lastComparison.executionMode) : 'Ready'}</dd></div>
-              </dl>`
+              </dl>
+              ${flow ? `<section class="p59-hosted-runs" data-testid="hosted-p59-run-flow">${flow}</section>` : ''}
+              ${results ? `<section class="p59-hosted-runs" data-testid="hosted-p59-results">${results}</section>` : ''}`
             : '<p class="p58-hosted-note">Click “Inspect live protocols” to query this lobby’s authenticated Swarm Protocol engine (zero unsolicited fetches).</p>'
         }
       </div>`
@@ -837,7 +859,7 @@ function renderHostedSwarmProtocolsSection(uiState, opts) {
       <div class="p59-hosted-detail" role="tabpanel" data-testid="hosted-p59-active-panel">
         <p class="p58-hosted-frame-title" data-testid="hosted-p59-active-title"><strong>${esc(activeProto.label)}</strong> · <code>scripted_offline_fixture</code> · $0</p>
         <p class="p58-hosted-highlight">${esc(activeProto.summary)}</p>
-        <p class="p58-hosted-note">Fail-closed guard: <code>${esc(activeProto.guard)}</code></p>
+        <p class="p58-hosted-note">Policy example <code>${esc(activeProto.guard)}</code></p>
         <div class="p59-hosted-budgets">${budgetRowsHtml}</div>
       </div>
       <div tabindex="0" role="region" aria-label="3-Protocol Comparison Table" class="p59-hosted-table-wrap">

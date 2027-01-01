@@ -104,6 +104,7 @@ export function SwarmProtocolComparisonPanel({
       e.preventDefault();
       const nextProto = order[nextIdx]!;
       setSelectedProtocol(nextProto);
+      e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIdx]?.focus();
       setStatusMessage(`Selected ${nextProto} protocol view.`);
     },
     [dataset.scenarios, selectedProtocol],
@@ -176,7 +177,7 @@ export function SwarmProtocolComparisonPanel({
               onClick={() => void triggerLiveCompare()}
             >
               <Play size={13} aria-hidden="true" />
-              <span>Run live server 3-protocol comparison ($0)</span>
+              <span>Run scripted comparison on server ($0)</span>
             </button>
             <span className="p59-pill" data-testid="p59-authority-pill">
               <ShieldCheck size={12} aria-hidden="true" /> Bus logs never count as votes
@@ -197,7 +198,7 @@ export function SwarmProtocolComparisonPanel({
                   <dd data-testid="p59-live-spend">{liveStatus.defaultSpendMode}</dd>
                 </div>
                 <div className="p59-kpi-card">
-                  <dt>Active Runs</dt>
+                  <dt>Runs</dt>
                   <dd data-testid="p59-live-runs">{liveStatus.runCount}</dd>
                 </div>
                 <div className="p59-kpi-card">
@@ -211,6 +212,31 @@ export function SwarmProtocolComparisonPanel({
                   </dd>
                 </div>
               </dl>
+
+              {liveStatus.runs.length > 0 && (
+                <div className="p59-live-results" data-testid="p59-run-flow">
+                  {liveStatus.runs.map(run => {
+                    const bus = run.busSnapshot;
+                    const round = run.rounds[run.rounds.length - 1]!;
+                    const votes = round.votes.filter(v => v.optionId !== 'abstain').length;
+                    return (
+                      <article className="p59-mini-card" key={run.runId}>
+                        <strong>{run.name} · Round {run.currentRoundNumber}</strong>
+                        <span>{run.protocol} · {run.executionMode}</span>
+                        <span>{bus.messageCount}/{bus.budgets.maxRunMessages} messages · {bus.refusalCount} blocked</span>
+                        <progress aria-label="Run message usage" value={bus.messageCount} max={bus.budgets.maxRunMessages} />
+                        <span>{bus.spentCostMicroUsd}/{bus.budgets.maxMeteredCostMicroUsd} µUSD spent{bus.hasUncertainReservations ? ' · Reconciliation required' : ''}</span>
+                        <span>{votes}/{round.tuple.quorum} votes · {round.finalized ? `${round.finalized.outcome} · ${round.finalized.dissent.length} dissenting` : 'Open'}</span>
+                        <strong>Recent sends</strong>
+                        {bus.recentFlow.map(m => (
+                          <span key={m.seq}>R{m.roundNumber} · {m.senderAgentId} → {m.channelId} ({m.recipientCount})</span>
+                        ))}
+                        {!bus.recentFlow.length && <span>No messages yet</span>}
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
 
               {liveStatus.lastComparison && (
                 <div className="p59-live-results" data-testid="p59-live-comparison-results">
@@ -389,7 +415,7 @@ export function SwarmProtocolComparisonPanel({
                     </div>
                   )}
                   <div className="p59-attack-box">
-                    <strong>Fail-Closed Guards Triggered:</strong>
+                    <strong>Policy examples</strong>
                     {activeScenario.blockedAttacks.map((a) => (
                       <p key={a.code + a.actor} className="p59-attack-line">
                         <code>{a.status} {a.code}</code> ({a.actor}): {a.summary}

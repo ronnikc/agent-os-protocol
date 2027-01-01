@@ -32,7 +32,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -333,6 +333,13 @@ consensus:
       );
       expectProtoError(() => engine.submitAuthenticatedVote('debate-sec-01', selfVote), 'SELF_VOTE_FORBIDDEN', 403);
 
+      const byAlias = signProtocolVote({
+        runId: 'debate-sec-01', roundNumber: 1, roundTupleDigest: r1Digest, voterAgentId: 'pro-alias',
+        voterPrincipalId: 'principal-a', optionId: 'approve_canary', evidenceRevision: 'rev-1',
+        nonce: 'alias-author', rationale: 'same principal as author',
+      }, kpA.privateKeyPem);
+      expectProtoError(() => engine.submitAuthenticatedVote('debate-sec-01', byAlias), 'SELF_VOTE_FORBIDDEN', 403);
+
       // 3c. Conflicted judge -> 403 JUDGE_CONFLICT_FORBIDDEN
       const conflictedVote = signProtocolVote(
         {
@@ -572,6 +579,125 @@ consensus:
     });
 
     // 5. Deterministic zero-key 3-protocol identical-input comparison
+    const reviewRun = (name: string, timer = () => Date.now()) => {
+      const storeDir = join(workRoot, name);
+      const journalHmacKey = randomBytes(32);
+      const engine = new SwarmProtocolEngine({ storeDir, journalHmacKey, nowMs: timer });
+      const spec = parseSwarmProtocolYaml(buildCanonicalProtocolYaml('peer_to_peer'));
+      const pairs = Object.fromEntries(spec.roster.map(r => [r.principalId, generatePrincipalKeyPair(r.principalId)]));
+      const trustedPublicKeysByPrincipal = Object.fromEntries(Object.entries(pairs).map(([id, k]) => [id, k.publicKeyPem]));
+      const args = { runId: name, specOrYaml: spec, trustedPublicKeysByPrincipal };
+      const summary = engine.createRun(args);
+      const vote = (i: number) => {
+        const { agentId, principalId } = spec.roster[i]!;
+        return signProtocolVote({ runId: name, roundNumber: 1, roundTupleDigest: summary.currentRoundTupleDigest,
+          voterAgentId: agentId, voterPrincipalId: principalId, optionId: spec.options[0]!, evidenceRevision: spec.evidenceRevision,
+          nonce: 'test-' + i, rationale: 'review' }, pairs[principalId]!.privateKeyPem);
+      };
+      return { engine, storeDir, journalHmacKey, spec, args, vote };
+    };
+    await check('Refused switches do not partially change the live channel ACL', () => {
+      const id = 'atomic';
+      const { engine, spec } = reviewRun(id);
+      const before = engine.getBus(id).getSnapshot();
+      const first = spec.channels[0]!;
+      expectProtoError(() => engine.switchProtocol(id, { toProtocol: 'self_organizing', proposedChannels: [
+        { ...first, readers: first.readers.slice(1) }, { ...first, channelId: 'unknown' },
+      ] }), 'PERMISSION_EXPANSION_FORBIDDEN', 403);
+      assert.deepEqual(engine.getBus(id).getSnapshot().channels, before.channels);
+    });
+    await check('Topology changes cannot regrant removed readers or reset the evidence revision', () => {
+      const id = 'attenuation';
+      const { engine, spec } = reviewRun(id);
+      const first = spec.channels[0]!;
+      engine.getBus(id).revokeRecipientFromChannel(first.channelId, first.readers[0]!);
+      expectProtoError(() => engine.switchProtocol(id, { toProtocol: 'self_organizing', proposedChannels: [first] }),
+        'PERMISSION_EXPANSION_FORBIDDEN', 403);
+      engine.switchProtocol(id, { toProtocol: 'self_organizing', evidenceRevision: 'rev-new' });
+      assert.equal(engine.advanceRound(id).tuple.evidenceRevision, 'rev-new');
+    });
+    await check('Expired votes and new rounds cannot extend the run deadline', () => {
+      let now = 1000;
+      const id = 'expiry';
+      const { engine, spec, vote } = reviewRun(id, () => now);
+      now += spec.budgets.maxWallTimeMs;
+      assert.throws(() => engine.submitAuthenticatedVote(id, vote(0)), /TIMEOUT/);
+      assert.equal(engine.finalizeRound(id).outcome, 'unresolved_timeout');
+      assert.throws(() => engine.advanceRound(id), /TIMEOUT/);
+    });
+    await check('Independent voting identities require distinct keys', () => {
+      const { engine, args, spec } = reviewRun('keys');
+      const first = spec.roster[0]!, second = spec.roster[1]!;
+      const keys = { ...args.trustedPublicKeysByPrincipal, [second.principalId]: args.trustedPublicKeysByPrincipal[first.principalId]! };
+      expectProtoError(() => engine.createRun({ ...args, runId: 'duplicate-key', trustedPublicKeysByPrincipal: keys }), 'PROTOCOL_INVALID_SPEC', 400);
+    });
+    await check('Desktop operator configuration restores the bus and spent budget across restart', () => {
+      const { args } = reviewRun('operator');
+      const root = join(workRoot, 'persistent');
+      const opts = { userDataDir: root, repoRoot, activeWorkspaceDir: repoRoot, storeDirOverride: join(workRoot, 'temporary') };
+      const vars = ['AGENT_OS_SWARM_BUS_STORE_DIR', 'AGENT_OS_SWARM_BUS_KEYS_FILE'];
+      const saved = vars.map(k => process.env[k]);
+      try {
+        process.env.AGENT_OS_SWARM_BUS_STORE_DIR = root;
+        process.env.AGENT_OS_SWARM_BUS_KEYS_FILE = join(workRoot, 'operator.json');
+        writeFileSync(process.env.AGENT_OS_SWARM_BUS_KEYS_FILE, JSON.stringify({ journalHmacKeyBase64: randomBytes(32).toString('base64'),
+          trustedPublicKeysByPrincipal: args.trustedPublicKeysByPrincipal }), { mode: 0o600 });
+        const first = new DesktopPhase59SwarmProtocolRuntime(opts);
+        first.engine.createRun(args);
+        first.engine.sendBusMessage(args.runId, { messageId: 'durable', roundNumber: 1, channelId: 'board-evidence', senderAgentId: 'peer-sre', content: 'persist' });
+        const second = new DesktopPhase59SwarmProtocolRuntime(opts);
+        assert.equal(second.engine.getRunSummary(args.runId).busSnapshot.messageCount, 1);
+        delete process.env.AGENT_OS_SWARM_BUS_KEYS_FILE;
+        assert.throws(() => new DesktopPhase59SwarmProtocolRuntime(opts));
+      } finally {
+        vars.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
+      }
+    });
+
+    await check('No silent reset when a journal disappears. Stale runtimes cannot overwrite another round.', () => {
+      const id = 'revision-guard';
+      const { engine, storeDir, journalHmacKey } = reviewRun(id);
+      const stale = new SwarmProtocolEngine({ storeDir, journalHmacKey });
+      engine.advanceRound(id);
+      expectProtoError(() => stale.advanceRound(id), 'PROTOCOL_STATE_TAMPERED', 409);
+      rmSync(engine.getBus(id).journalPath);
+      assert.throws(() => new SwarmProtocolEngine({ storeDir, journalHmacKey }), /BUS_LOG_TAMPERED/);
+    });
+    await check('A lower spending ceiling survives a switch and cannot release outstanding reservations', () => {
+      const { engine, args } = reviewRun('budget');
+      const id = 'limit';
+      const spec = structuredClone(args.specOrYaml);
+      spec.executionMode = 'live_model_run';
+      spec.budgets.maxMeteredCostMicroUsd = 100;
+      engine.createRun({ ...args, runId: id, specOrYaml: spec, spendAuthorizedBy: 'operator', allowPositiveMeteredSpend: true });
+      const bus = engine.getBus(id);
+      bus.beginMeteredInferenceCall({ agentId: 'peer-sre', callId: 'pending', estimatedCostMicroUsd: 20, roundNumber: 1, description: 'fixture only' });
+      assert.throws(() => engine.switchProtocol(id, { toProtocol: 'self_organizing', proposedMaxCostMicroUsd: 10 }), /COST_BUDGET_EXCEEDED/);
+      const summary = engine.switchProtocol(id, { toProtocol: 'self_organizing', proposedMaxCostMicroUsd: 30 });
+      assert.equal(summary.busSnapshot.budgets.maxMeteredCostMicroUsd, 30);
+      assert.equal(summary.busSnapshot.inFlightCostMicroUsd, 20);
+      expectProtoError(() => engine.switchProtocol(id, { toProtocol: 'peer_to_peer', proposedMaxCostMicroUsd: 40 }),
+        'PERMISSION_EXPANSION_FORBIDDEN', 403);
+    });
+
+    await check('Two-option comparisons preserve quoted questions, options and evidence', () => {
+      const question = 'Which design handles "unavailable" responses?';
+      const options = ['retry "once"', 'stop here'];
+      const evidenceRevision = 'rev #2';
+      const report = runThreeProtocolComparison({ storeDir: join(workRoot, 'binary'), question, options, evidenceRevision });
+      assert.equal(report.results.length, 3);
+      assert.ok(report.results.every(r => r.winnerOptionId === options[0] && r.dissent[0]?.optionId === options[1]));
+      assert.equal(report.question, question);
+      assert.equal(report.evidenceRevision, evidenceRevision);
+    });
+    await check('Validation catches invalid limits, reserved options and empty channels before run creation', () => {
+      const yaml = buildCanonicalProtocolYaml('hierarchical');
+      for (const invalid of [yaml.replace('maxRounds: 4', 'maxRounds: 0'),
+        yaml.replace('adopt_regional_outbox_with_canary', 'abstain'), yaml.replace(/writers: .*/, 'writers: []')]) {
+        expectProtoError(() => parseSwarmProtocolYaml(invalid), 'PROTOCOL_INVALID_SPEC', 400);
+      }
+    });
+
     await check('5. Zero-key 3-protocol identical-input comparison (scripted_offline_fixture, $0, chatter containment & dissent)', () => {
       const report = runThreeProtocolComparison({
         storeDir: join(workRoot, 'cmp-run'),
@@ -670,6 +796,16 @@ consensus:
         });
         assert.equal(vBad.status, 400);
         assert.equal(vBad.json.code, 'PROTOCOL_YAML_UNKNOWN_FIELD');
+
+        const { args } = reviewRun('desktop-request');
+        const liveSpec = { ...args.specOrYaml, executionMode: 'live_model_run' };
+        const unpinned = await reqJson(base, '/api/workbench/phase59/runs', { extraHeaders: opHeaders,
+          body: { runId: 'live-unpinned', spec: liveSpec, trustedPublicKeysByPrincipal: args.trustedPublicKeysByPrincipal } });
+        assert.equal(unpinned.status, 403);
+        const paid = await reqJson(base, '/api/workbench/phase59/runs', { extraHeaders: opHeaders,
+          body: { runId: 'paid', spec: { ...args.specOrYaml, budgets: { ...args.specOrYaml.budgets, maxMeteredCostMicroUsd: 100 } },
+            allowPositiveMeteredSpend: true, spendAuthorizedBy: 'browser', trustedPublicKeysByPrincipal: args.trustedPublicKeysByPrincipal } });
+        assert.equal(paid.status, 403);
 
         // Run zero-key 3-protocol comparison
         const cmp = await reqJson(base, '/api/workbench/phase59/compare', { extraHeaders: opHeaders, body: {} });
@@ -777,6 +913,27 @@ consensus:
           assert.equal(cmp.status, 200);
           assert.equal(cmp.json.report.results.length, 3);
           assert.equal(cmp.json.report.costUsd, 0);
+          const prefix = `/api/v1/agent-lobby/lobbies/${lobbyId}/swarm-protocols`;
+          const { args } = reviewRun('host-' + mode);
+          const post = (suffix: string, body: unknown) => reqJson(base, prefix + suffix,
+            { extraHeaders: { Authorization: `Bearer ${ownerToken}` }, body });
+          const started = await post('/runs', { runId: 'shared', spec: args.specOrYaml,
+            trustedPublicKeysByPrincipal: args.trustedPublicKeysByPrincipal });
+          assert.equal(started.status, 201);
+          const sent = await post('/runs/shared/send', { messageId: 'a', senderAgentId: 'peer-sre',
+            content: 'fixture content', roundNumber: 1, channelId: 'board-evidence' });
+          assert.equal(sent.status, 200);
+          const view = await reqJson(base, prefix + '/status', { extraHeaders: { Authorization: `Bearer ${contribToken}` } });
+          assert.equal(view.json.runs[0].messageCount, 1);
+          assert.equal(view.json.runs[0].busSnapshot, undefined);
+          assert.doesNotMatch(JSON.stringify(view.json), /peer-sre|fixture content/);
+          const changed = await post('/runs/shared/switch-protocol', { toProtocol: 'self_organizing' });
+          assert.equal(changed.status, 200);
+          assert.equal(changed.json.run.busSnapshot.messageCount, 1);
+          const old = await post('/runs/shared/send', { messageId: 'b', senderAgentId: 'peer-sre',
+            content: 'expired round', roundNumber: 1, channelId: 'board-evidence' });
+          assert.equal(old.status, 409);
+          assert.equal((await post('/runs/shared/finalize', {})).json.consensus.validDistinctVotes, 0);
         } finally {
           await srv.close();
           store.close();

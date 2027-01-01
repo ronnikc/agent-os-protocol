@@ -2071,6 +2071,18 @@ export async function initHostedRolePanelShell(readSession) {
       .catch((err) => refresh(err.serverError || 'Could not update connected repository.'));
   });
 
+  root.addEventListener('keydown', event => {
+    const tab = event.target.closest?.('[data-p59-proto]');
+    if (!tab) return;
+    const tabs = Array.from(tab.parentElement.querySelectorAll('[data-p59-proto]'));
+    const i = tabs.indexOf(tab);
+    const next = { ArrowLeft: (i + tabs.length - 1) % tabs.length, ArrowRight: (i + 1) % tabs.length,
+      Home: 0, End: tabs.length - 1 }[event.key];
+    if (typeof next !== 'number') return;
+    event.preventDefault();
+    tabs[next].click();
+  });
+
   root.addEventListener('click', (event) => {
     const link = event.target.closest('a[data-panel-link]');
     if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.button === 0) {
@@ -2855,6 +2867,7 @@ export async function initHostedRolePanelShell(readSession) {
         })
         .catch((err) => {
           if (model !== prior) return;
+          processFlowUiState.p59LiveStatus = null;
           processFlowUiState.p59LiveError = err?.message || 'Unable to load live hosted swarm protocols.';
         })
         .finally(() => {
@@ -2882,6 +2895,7 @@ export async function initHostedRolePanelShell(readSession) {
         })
         .catch((err) => {
           if (model !== prior) return;
+          processFlowUiState.p59LiveStatus = null;
           processFlowUiState.p59LiveError = err?.message || 'Unable to run 3-protocol comparison.';
         })
         .finally(() => {

@@ -77,8 +77,6 @@ export interface ReplayProtocolScenario {
   messageCount: number;
   refusalCount: number;
   spentCostMicroUsd: 0;
-  roundTupleDigest: string;
-  logRootHash: string;
   nodes: ReplayFlowNode[];
   edges: ReplayFlowEdge[];
   agentBudgets: ReplayAgentBudget[];
@@ -127,10 +125,8 @@ export function buildSwarmProtocolReplayDataset(): SwarmProtocolReplayDataset {
       quorumRequired: 3,
       validDistinctVotes: 4,
       messageCount: 5,
-      refusalCount: 1,
+      refusalCount: 0,
       spentCostMicroUsd: 0,
-      roundTupleDigest: 'c48b2f91e7a041d58c3f9a12b6e4d0719f23a8c4e15b7d2081f6a3c9e5b2d418',
-      logRootHash: '7a91d2e84b60c3f51e82a9d40b73c6f18e25a4d9c0b7e3f16a82d5c4e9b1037a',
       nodes: [
         { id: 'lead-arch', label: 'Lead Arch', role: 'lead', x: 180, y: 28, tone: 'lead' },
         { id: 'mgr-reliability', label: 'Mgr Reliability', role: 'sub_manager', x: 180, y: 92, tone: 'peer' },
@@ -145,7 +141,7 @@ export function buildSwarmProtocolReplayDataset(): SwarmProtocolReplayDataset {
       agentBudgets: [
         { agentId: 'lead-arch', principalId: 'principal-lead', role: 'lead', sent: 1, cap: 4, refused: 0, refusalCode: null },
         { agentId: 'mgr-reliability', principalId: 'principal-mgr', role: 'sub_manager', sent: 2, cap: 4, refused: 0, refusalCode: null },
-        { agentId: 'spec-idempotency', principalId: 'principal-spec-1', role: 'specialist', sent: 1, cap: 4, refused: 1, refusalCode: '403 RECIPIENT_FORBIDDEN' },
+        { agentId: 'spec-idempotency', principalId: 'principal-spec-1', role: 'specialist', sent: 1, cap: 4, refused: 0, refusalCode: null },
         { agentId: 'spec-latency', principalId: 'principal-spec-2', role: 'specialist', sent: 1, cap: 4, refused: 0, refusalCode: null },
       ],
       tally: [
@@ -179,8 +175,6 @@ export function buildSwarmProtocolReplayDataset(): SwarmProtocolReplayDataset {
       messageCount: 7,
       refusalCount: 1,
       spentCostMicroUsd: 0,
-      roundTupleDigest: 'e21f7b40a8c593d16e04f2a8b7c9d1e34a62f8c09b5e1d73a4c8f2b9e0d61529',
-      logRootHash: '5c82e1a4f7b039d6c2e8a1b4f90d73e5a6c1b8d2f4e093a7c5b1d8e2f6a4091c',
       nodes: [
         { id: 'peer-sre', label: 'Peer SRE', role: 'peer', x: 80, y: 42, tone: 'peer' },
         { id: 'peer-sec', label: 'Peer Sec', role: 'peer', x: 280, y: 42, tone: 'peer' },
@@ -228,10 +222,8 @@ export function buildSwarmProtocolReplayDataset(): SwarmProtocolReplayDataset {
       quorumRequired: 3,
       validDistinctVotes: 4,
       messageCount: 5,
-      refusalCount: 2,
+      refusalCount: 0,
       spentCostMicroUsd: 0,
-      roundTupleDigest: '91b4c6e2f0a738d5e1c9a4b6d8f203e7c5a1b9d4f6e208a3c7b5d1e9f4a2863b',
-      logRootHash: '3f6a9c2e8b14d705a2e9c4f1b8d360a7e5c1b9d4f2a806e3c7b1d5a9f4e28061',
       nodes: [
         { id: 'advocate-pro', label: 'Advocate PRO', role: 'advocate_pro', x: 75, y: 45, tone: 'pro' },
         { id: 'advocate-con', label: 'Advocate CON', role: 'advocate_con', x: 285, y: 45, tone: 'con' },
@@ -244,10 +236,10 @@ export function buildSwarmProtocolReplayDataset(): SwarmProtocolReplayDataset {
         { id: 'de-3', from: 'verifier-peer', to: 'independent-judge', channelId: 'dm-judge-audit', kind: 'dm', count: 2, label: 'Audit DM 2' },
       ],
       agentBudgets: [
-        { agentId: 'advocate-pro', principalId: 'principal-pro', role: 'advocate_pro', sent: 2, cap: 4, refused: 1, refusalCode: '403 SELF_VOTE_FORBIDDEN' },
+        { agentId: 'advocate-pro', principalId: 'principal-pro', role: 'advocate_pro', sent: 2, cap: 4, refused: 0, refusalCode: null },
         { agentId: 'advocate-con', principalId: 'principal-con', role: 'advocate_con', sent: 1, cap: 4, refused: 0, refusalCode: null },
         { agentId: 'verifier-peer', principalId: 'principal-verifier', role: 'peer', sent: 1, cap: 4, refused: 0, refusalCode: null },
-        { agentId: 'independent-judge', principalId: 'principal-judge', role: 'judge', sent: 1, cap: 4, refused: 1, refusalCode: '403 FORGED_VOTE_REJECTED' },
+        { agentId: 'independent-judge', principalId: 'principal-judge', role: 'judge', sent: 1, cap: 4, refused: 0, refusalCode: null },
       ],
       tally: [
         { optionId: OPTION_ADOPT, label: 'Adopt regional outbox + canary', count: 3 },
@@ -279,10 +271,8 @@ export function buildSwarmProtocolReplayDataset(): SwarmProtocolReplayDataset {
       quorumRequired: 2,
       validDistinctVotes: 3,
       messageCount: 4,
-      refusalCount: 1,
+      refusalCount: 0,
       spentCostMicroUsd: 0,
-      roundTupleDigest: '62d8e4a1c9f073b5e2a8c6d1f409b7e3a5c2d8f1e6b409a3c7d5e1f8b2a6049e',
-      logRootHash: '8e41b6d9c2a075f3e8b1d4c6a902f7e5c3b8d1a4f6e902c7b5d8a1e4f3c6092b',
       nodes: [
         { id: 'worker-alpha', label: 'Worker Alpha', role: 'blackboard_worker', x: 180, y: 36, tone: 'worker' },
         { id: 'worker-beta', label: 'Worker Beta', role: 'blackboard_worker', x: 75, y: 148, tone: 'worker' },
@@ -295,7 +285,7 @@ export function buildSwarmProtocolReplayDataset(): SwarmProtocolReplayDataset {
       ],
       agentBudgets: [
         { agentId: 'worker-alpha', principalId: 'principal-alpha', role: 'blackboard_worker', sent: 2, cap: 4, refused: 0, refusalCode: null },
-        { agentId: 'worker-beta', principalId: 'principal-beta', role: 'blackboard_worker', sent: 1, cap: 4, refused: 1, refusalCode: '403 ALIAS_VOTE_FORBIDDEN' },
+        { agentId: 'worker-beta', principalId: 'principal-beta', role: 'blackboard_worker', sent: 1, cap: 4, refused: 0, refusalCode: null },
         { agentId: 'worker-gamma', principalId: 'principal-gamma', role: 'blackboard_worker', sent: 1, cap: 4, refused: 0, refusalCode: null },
       ],
       tally: [
@@ -326,7 +316,7 @@ export function buildSwarmProtocolReplayDataset(): SwarmProtocolReplayDataset {
     question:
       'Should the payment verification worker migrate from single-region polling to regional outbox consumers with strict idempotency keys before Q2 release?',
     evidenceRevision: 'ev-arch-2027-01-rev3',
-    identicalInputsDigest: 'f8d24b91e6a03c57b4e19d20a6f8c3e14b7d92a0c5e8f134b6d2a9e0c7f51832',
+    identicalInputsDigest: 'e5e9a05c1d5ad12bcfc817e26a8028116bf92026507aa70a6f0794c8579b809d',
     busMessagesNeverCountAsVotes: true,
     authorityBoundary: 'recommendation-only-human-approval-required',
     disclosure:
@@ -361,6 +351,10 @@ export function verifySwarmProtocolReplayInvariants(dataset: SwarmProtocolReplay
     }
     if (s.spentCostMicroUsd !== 0) {
       throw new Error(`Non-zero cost in offline fixture for ${s.protocol}`);
+    }
+    if (s.agentBudgets.reduce((n, b) => n + b.sent, 0) !== s.messageCount ||
+        s.agentBudgets.reduce((n, b) => n + b.refused, 0) !== s.refusalCount) {
+      throw new Error(`Inconsistent bus counts for ${s.protocol}`);
     }
     for (const b of s.agentBudgets) {
       if (b.sent > b.cap) {

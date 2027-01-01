@@ -68,6 +68,65 @@ async function main(): Promise<void> {
   const repoRoot = resolve(import.meta.dirname ?? __dirname, '../..');
 
   try {
+    const setup = (busId: string, fault?: () => void) => {
+      const opts = { storeDir: join(workRoot, busId), busId, journalHmacKey: randomBytes(32),
+        budgets: { maxRunMessages: 1, maxBytesPerMessage: 64 }, faultHooks: { beforePersist: fault } };
+      const bus = new SwarmMessageBus(opts);
+      for (const id of ['a', 'b']) bus.registerPrincipal({ agentId: id, principalId: id, role: 'peer' });
+      bus.createChannel({ channelId: 'board', kind: 'board', writers: ['a'], readers: ['b'] });
+      return { bus, opts };
+    };
+    const msg = { messageId: 'm1', senderAgentId: 'a', channelId: 'board', roundNumber: 1, content: 'hello' };
+    await check('Two open handles share the final allowance and the committed receipt', () => {
+      const { bus, opts } = setup('shared');
+      const second = new SwarmMessageBus(opts);
+      const receipt = bus.sendMessage(msg);
+      expectBusError(() => second.sendMessage({ ...msg, messageId: 'm2' }), 'RUN_BUDGET_EXCEEDED', 429);
+      assert.equal(second.sendMessage(msg).message.entryHash, receipt.message.entryHash);
+      assert.equal(new SwarmMessageBus(opts).getAllMessagesAuditOnly()[0]!.messageId, 'm1');
+    });
+    await check('Retries return the original receipt after later sends, delivery and restart', () => {
+      const cfg = { busId: 'receipts', storeDir: join(workRoot, 'receipts'), journalHmacKey: randomBytes(32) };
+      const bus = new SwarmMessageBus(cfg);
+      for (const id of ['a', 'b']) bus.registerPrincipal({ agentId: id, principalId: id, role: 'peer' });
+      bus.createChannel({ channelId: 'board', kind: 'board', writers: ['a'], readers: ['b'] });
+      const first = bus.sendMessage(msg);
+      bus.deliverInbox('b');
+      bus.sendMessage({ ...msg, messageId: 'm2' });
+      const second = new SwarmMessageBus(cfg);
+      assert.deepEqual(second.sendMessage(msg), { ...first, deduplicated: true });
+      assert.equal(second.deliverInbox('b').length, 1);
+    });
+    await check('Delivery and replay recheck live sender permissions across handles', () => {
+      const { bus, opts } = setup('sender-removed');
+      bus.sendMessage(msg);
+      const second = new SwarmMessageBus(opts);
+      bus.updateChannelAcl('board', { writers: [] });
+      assert.equal(second.deliverInbox('b').length, 0);
+      assert.equal(second.replayLogForAgent('b').length, 0);
+      assert.equal(second.getSnapshot().pendingTotalQueueDepth, 0);
+    });
+    await check('Metadata consumes the payload budget before commit', () => {
+      const { bus } = setup('metadata');
+      expectBusError(() => bus.sendMessage({ ...msg, metadata: { note: 'a'.repeat(100) } }), 'MESSAGE_SIZE_EXCEEDED', 429);
+      assert.equal(bus.getSnapshot().messageCount, 0);
+    });
+    await check('Failed settlement and inbox writes leave no in-memory state change', () => {
+      let fail = false;
+      const { bus } = setup('rollback', () => { if (fail) throw new Error('ENOSPC'); });
+      bus.sendMessage(msg);
+      const call = { callId: 'c1', agentId: 'a', roundNumber: 1, estimatedCostMicroUsd: 0, description: 'test' };
+      const { reservationId } = bus.beginMeteredInferenceCall(call);
+      fail = true;
+      assert.throws(() => bus.settleMeteredInferenceCall({ reservationId, actualCostMicroUsd: 0 }), /ENOSPC/);
+      assert.equal(bus.getSnapshot().activeInferenceSlots, 1);
+      assert.throws(() => bus.deliverInbox('b'), /ENOSPC/);
+      fail = false;
+      assert.equal(bus.deliverInbox('b').length, 1);
+      expectBusError(() => bus.beginMeteredInferenceCall({ ...call, agentId: 'b' }), 'BUS_INVALID_INPUT', 409);
+      bus.settleMeteredInferenceCall({ reservationId, actualCostMicroUsd: 0 });
+    });
+
     // 1. Private inbox + topical board + strict ACLs + Browse-Only $0 default
     await check('1. Private DMs, topical boards, strict ACL refusal (403) & Browse-Only $0 default', () => {
       const storeDir = join(workRoot, 'bus-acl');

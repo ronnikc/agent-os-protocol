@@ -41,22 +41,21 @@ import {
   verify as cryptoVerify,
 } from 'node:crypto';
 import {
-  chmodSync,
-  closeSync,
   existsSync,
-  fsyncSync,
   lstatSync,
-  openSync,
   readFileSync,
-  renameSync,
-  writeSync,
+  readdirSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalDecisionJson } from './decision-receipts.js';
 import {
   SwarmMessageBus,
+  SwarmMessageBusError,
+  commitSwarmState,
+  validateBudgetLimits,
   assertSafeSwarmBusStorageDir,
   type SwarmBusBudgetLimits,
+  type SwarmRuntimePolicy,
   type SwarmBusSendInput,
   type SwarmBusSendResult,
   type SwarmBusSnapshot,
@@ -122,11 +121,13 @@ export type SwarmProtocolErrorCode =
   | 'FORGED_VOTE_REJECTED'
   | 'SELF_VOTE_FORBIDDEN'
   | 'ALIAS_VOTE_FORBIDDEN'
+  | 'MESSAGE_ROUND_MISMATCH'
   | 'VOTE_ROUND_REPLAY'
   | 'VOTE_STALE_EVIDENCE'
   | 'VOTE_TUPLE_MISMATCH'
   | 'JUDGE_CONFLICT_FORBIDDEN'
   | 'VOTE_INVALID_OPTION'
+  | 'ROUND_TIMEOUT'
   | 'ROUND_ALREADY_FINALIZED';
 
 export class SwarmProtocolError extends Error {
@@ -628,6 +629,7 @@ function splitKeyValue(text: string, lineNumber: number): { key: string; valueRa
         (keyRaw.startsWith('"') && keyRaw.endsWith('"')) || (keyRaw.startsWith("'") && keyRaw.endsWith("'"))
           ? String(parseYamlScalar(keyRaw, lineNumber))
           : keyRaw;
+      if (Object.hasOwn(Object.prototype, key)) throw new SwarmProtocolError('PROTOCOL_YAML_UNKNOWN_FIELD', 'Invalid field name.', 400);
       return { key, valueRaw };
     }
   }
@@ -773,6 +775,10 @@ function parseYamlNode(lines: YamlLine[], startIdx: number, expectedIndent: numb
   return { value: Object.assign({}, obj), nextIdx: i };
 }
 
+function validProtocolId(id: unknown): id is string {
+  return typeof id === 'string' && /^[a-zA-Z0-9._:-]{1,80}$/.test(id) && !Object.hasOwn(Object.prototype, id);
+}
+
 function assertOnlyAllowedKeys(obj: Record<string, unknown>, allowed: Set<string>, context: string): void {
   for (const key of Object.keys(obj)) {
     if (!allowed.has(key)) {
@@ -826,7 +832,7 @@ export function validateSwarmProtocolSpec(raw: unknown): SwarmProtocolSpec {
     throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'options must be an array of 2..16 unique strings.', 400);
   }
   const options = optionsRaw.map((o) => (typeof o === 'string' ? o.trim() : ''));
-  if (options.some((o) => !o || o.length > 120) || new Set(options).size !== options.length) {
+  if (options.some((o) => !o || o.length > 120 || o === 'abstain' || Object.hasOwn(Object.prototype, o)) || new Set(options).size !== options.length) {
     throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'options must contain non-empty unique strings.', 400);
   }
 
@@ -841,7 +847,12 @@ export function validateSwarmProtocolSpec(raw: unknown): SwarmProtocolSpec {
       throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', `budgets.${k} must be an integer.`, 400);
     }
   }
-  const budgets = bObj as unknown as SwarmBusBudgetLimits;
+  const budgets = { ...bObj } as unknown as SwarmBusBudgetLimits;
+  try {
+    // Check the same bounds as the bus here. Spend authorization remains a separate createRun gate.
+    validateBudgetLimits({ ...budgets, maxMeteredCostMicroUsd: 0 }, false);
+    if (budgets.maxMeteredCostMicroUsd < 0 || budgets.maxMeteredCostMicroUsd > 100_000_000) throw new Error();
+  } catch { throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'Invalid bus budget limits.', 400); }
 
   if (!Array.isArray(obj.roster) || obj.roster.length < 2 || obj.roster.length > 32) {
     throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'roster must contain 2..32 agents.', 400);
@@ -858,7 +869,10 @@ export function validateSwarmProtocolSpec(raw: unknown): SwarmProtocolSpec {
     const agentId = typeof rObj.agentId === 'string' ? rObj.agentId.trim() : '';
     const principalId = typeof rObj.principalId === 'string' ? rObj.principalId.trim() : '';
     const role = rObj.role as SwarmRosterRole;
-    if (!agentId || !principalId || !VALID_ROLES.has(role)) {
+    if (!validProtocolId(agentId) || !validProtocolId(principalId) || !VALID_ROLES.has(role) ||
+        (rObj.reportsTo !== undefined && !validProtocolId(rObj.reportsTo)) ||
+        (rObj.conflictWithOptions !== undefined && (!Array.isArray(rObj.conflictWithOptions) ||
+          rObj.conflictWithOptions.length > 16 || rObj.conflictWithOptions.some(o => typeof o !== 'string' || !options.includes(o))))) {
       throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', `roster[${i}] requires valid agentId, principalId, and role.`, 400);
     }
     if (agentIds.has(agentId)) {
@@ -883,6 +897,17 @@ export function validateSwarmProtocolSpec(raw: unknown): SwarmProtocolSpec {
   }
 
   // Topology structural role checks
+  for (const agent of roster) {
+    const chain = new Set([agent.agentId]);
+    let parent = agent.reportsTo;
+    while (parent) {
+      if (!agentIds.has(parent) || chain.has(parent)) {
+        throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'Invalid reporting hierarchy.', 400);
+      }
+      chain.add(parent);
+      parent = roster.find(r => r.agentId === parent)?.reportsTo;
+    }
+  }
   if (protocol === 'hierarchical' && !roster.some((r) => r.role === 'lead')) {
     throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'hierarchical protocol requires at least one lead role.', 400);
   }
@@ -913,14 +938,16 @@ export function validateSwarmProtocolSpec(raw: unknown): SwarmProtocolSpec {
     assertOnlyAllowedKeys(cObj, CHANNEL_ALLOWED_KEYS, `channels[${i}]`);
     const channelId = typeof cObj.channelId === 'string' ? cObj.channelId.trim() : '';
     const kind = cObj.kind as SwarmChannelKind;
-    if (!channelId || (kind !== 'dm' && kind !== 'board')) {
+    if (!validProtocolId(channelId) || (kind !== 'dm' && kind !== 'board')) {
       throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', `channels[${i}] requires channelId and kind ("dm"|"board").`, 400);
     }
     if (channelIds.has(channelId)) {
       throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', `Duplicate channelId "${channelId}".`, 400);
     }
     channelIds.add(channelId);
-    if (!Array.isArray(cObj.writers) || !Array.isArray(cObj.readers)) {
+    if (!Array.isArray(cObj.writers) || !Array.isArray(cObj.readers) ||
+        [cObj.writers, cObj.readers].some(ids => ids.length < 1 || ids.length > 32 ||
+          !ids.every(validProtocolId) || new Set(ids).size !== ids.length)) {
       throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', `channels[${i}] requires writers and readers lists.`, 400);
     }
     const writers = cObj.writers.map(String);
@@ -951,7 +978,7 @@ export function validateSwarmProtocolSpec(raw: unknown): SwarmProtocolSpec {
     typeof quorum !== 'number' ||
     !Number.isInteger(quorum) ||
     quorum < 1 ||
-    quorum > 32 ||
+    quorum > new Set(roster.map(r => r.principalId)).size ||
     !VALID_TIE_RULES.has(tieRule) ||
     !VALID_TIMEOUT_RULES.has(timeoutRule) ||
     typeof judgeRequired !== 'boolean' ||
@@ -1128,7 +1155,25 @@ export interface SwarmProtocolEngineOptions {
   storeDir: string;
   forbiddenCheckoutDirs?: string[];
   journalHmacKey?: Buffer | string;
+  runtimePolicy?: SwarmRuntimePolicy;
   nowMs?: () => number;
+}
+
+function normalizeAuthors(spec: SwarmProtocolSpec, raw: Record<string, string[]>): Record<string, string[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'Invalid option author map.', 400);
+  }
+  const result: Record<string, string[]> = {};
+  for (const [option, ids] of Object.entries(raw)) {
+    if (!spec.options.includes(option) || !Array.isArray(ids) || ids.some(id => typeof id !== 'string')) {
+      throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'Invalid option authors.', 400);
+    }
+    // Resolve author aliases before freezing the round, including all matching principals.
+    const authors = new Set(ids);
+    for (const r of spec.roster) if (ids.includes(r.agentId)) authors.add(r.principalId);
+    result[option] = [...authors].sort();
+  }
+  return result;
 }
 
 function buildFrozenTuple(
@@ -1139,6 +1184,8 @@ function buildFrozenTuple(
   evidenceRevision: string,
   advocateAuthorPrincipals: string[],
   nowMs: number,
+  authors: Record<string, string[]>,
+  expiresAtMs: number,
 ): { tuple: FrozenRoundTuple; roundTupleDigest: string } {
   const distinctPrincipals = [...new Set(spec.roster.map((r) => r.principalId))].sort();
   const advocatePrincipals = new Set<string>([
@@ -1161,7 +1208,6 @@ function buildFrozenTuple(
       .map((r) => r.principalId),
   )].sort();
 
-  const expiresAtMs = nowMs + spec.budgets.maxWallTimeMs;
   const tuple: FrozenRoundTuple = {
     runId,
     roundNumber,
@@ -1188,7 +1234,7 @@ function buildFrozenTuple(
     expiresAt: new Date(expiresAtMs).toISOString(),
     expiresAtMs,
   };
-  const roundTupleDigest = sha256Hex(canonicalDecisionJson(tuple));
+  const roundTupleDigest = sha256Hex(canonicalDecisionJson({ ...tuple, optionAuthorsByOption: authors }));
   return { tuple, roundTupleDigest };
 }
 
@@ -1198,10 +1244,13 @@ export class SwarmProtocolEngine {
   private readonly hmacKey: Buffer;
   private readonly forbiddenCheckoutDirs: string[];
   private readonly nowMs: () => number;
+  private committed?: string;
+  private readonly policy?: SwarmRuntimePolicy;
   private runs: Record<string, PersistedProtocolRunRecord> = {};
   private buses = new Map<string, SwarmMessageBus>();
 
   constructor(opts: SwarmProtocolEngineOptions) {
+    this.policy = opts.runtimePolicy && structuredClone(opts.runtimePolicy);
     this.forbiddenCheckoutDirs = opts.forbiddenCheckoutDirs ?? [];
     this.nowMs = opts.nowMs ?? (() => Date.now());
     this.hmacKey = opts.journalHmacKey
@@ -1218,6 +1267,10 @@ export class SwarmProtocolEngine {
     if (existsSync(this.statePath)) {
       this.loadState();
     } else {
+      const dir = join(this.storeDir, 'buses');
+      if (existsSync(dir) && readdirSync(dir).some(f => f.endsWith('.journal.json'))) {
+        throw new SwarmProtocolError('PROTOCOL_STATE_TAMPERED', 'Missing protocol index for persisted runs.', 409);
+      }
       this.persistState();
     }
   }
@@ -1244,7 +1297,8 @@ export class SwarmProtocolEngine {
     this.assertSafeStateFile();
     let parsed: PersistedEngineState;
     try {
-      parsed = JSON.parse(readFileSync(this.statePath, 'utf8')) as PersistedEngineState;
+      this.committed = readFileSync(this.statePath, 'utf8');
+      parsed = JSON.parse(this.committed) as PersistedEngineState;
     } catch (err) {
       throw new SwarmProtocolError(
         'PROTOCOL_STATE_TAMPERED',
@@ -1264,8 +1318,10 @@ export class SwarmProtocolEngine {
     this.runs = parsed.runs;
     // Re-open and authenticate every backing SwarmMessageBus journal immediately on restart!
     for (const run of Object.values(this.runs)) {
+      this.assertRuntimePolicy(run.spec, run.trustedPublicKeysByPrincipal);
       const bus = new SwarmMessageBus({
         busId: `run-${run.runId}`,
+        journalMode: 'open',
         storeDir: join(this.storeDir, 'buses'),
         forbiddenCheckoutDirs: this.forbiddenCheckoutDirs,
         journalHmacKey: this.hmacKey,
@@ -1275,39 +1331,53 @@ export class SwarmProtocolEngine {
     }
   }
 
-  private persistState(): void {
+  private assertCurrent(): void {
     this.assertSafeStateFile();
-    const payloadObj: PersistedEngineState = {
-      schemaVersion: SWARM_PROTOCOL_STATE_SCHEMA,
-      runs: this.runs,
-      mac: this.computeStateMac(this.runs),
-    };
-    const payload = Buffer.from(JSON.stringify(payloadObj, null, 2), 'utf8');
-    const tmpPath = `${this.statePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-    const fd = openSync(tmpPath, 'wx', 0o600);
-    try {
-      writeSync(fd, payload);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
+    if (!existsSync(this.statePath) || readFileSync(this.statePath, 'utf8') !== this.committed) {
+      throw new SwarmProtocolError('PROTOCOL_STATE_TAMPERED', 'Protocol state changed. Reopen the verified store.', 409);
     }
-    renameSync(tmpPath, this.statePath);
-    if (process.platform !== 'win32') {
-      try {
-        chmodSync(this.statePath, 0o600);
-      } catch {
-        // ignore
+  }
+
+  private persistState(): void {
+    try {
+      const next = JSON.stringify({
+        schemaVersion: SWARM_PROTOCOL_STATE_SCHEMA, runs: this.runs, mac: this.computeStateMac(this.runs),
+      });
+      commitSwarmState(this.statePath, this.statePath + '.lock', this.committed, next);
+      this.committed = next;
+    } catch (err) {
+      if (this.committed) {
+        this.runs = (JSON.parse(this.committed) as PersistedEngineState).runs;
+        for (const id of this.buses.keys()) if (!this.runs[id]) this.buses.delete(id);
       }
+      throw err;
     }
   }
 
   private getRunAndBus(runId: string): { run: PersistedProtocolRunRecord; bus: SwarmMessageBus } {
+    this.assertCurrent();
     const run = this.runs[runId];
     const bus = this.buses.get(runId);
     if (!run || !bus) {
       throw new SwarmProtocolError('PROTOCOL_RUN_NOT_FOUND', `Protocol run "${runId}" not found.`, 404);
     }
     return { run, bus };
+  }
+
+  private assertRuntimePolicy(spec: SwarmProtocolSpec, keys: Record<string, string>): void {
+    if (!this.policy) return; // Direct library users provision their own authorities.
+    if (spec.budgets.maxMeteredCostMicroUsd > this.policy.maxMeteredCostMicroUsd ||
+        (spec.executionMode === 'scripted_offline_fixture' && spec.budgets.maxMeteredCostMicroUsd !== 0)) {
+      throw new SwarmProtocolError('PERMISSION_EXPANSION_FORBIDDEN', 'Run exceeds the operator spend policy.', 403);
+    }
+    if (spec.executionMode === 'live_model_run') {
+      for (const { principalId } of spec.roster) {
+        const pinned = this.policy.trustedPublicKeysByPrincipal[principalId];
+        if (!pinned || pinned.trim() !== keys[principalId]?.trim()) {
+          throw new SwarmProtocolError('PERMISSION_EXPANSION_FORBIDDEN', 'Live runs require operator-provisioned principal keys.', 403);
+        }
+      }
+    }
   }
 
   public createRun(input: {
@@ -1318,6 +1388,7 @@ export class SwarmProtocolEngine {
     allowPositiveMeteredSpend?: boolean;
     spendAuthorizedBy?: string;
   }): SwarmProtocolRunPublicSummary {
+    this.assertCurrent();
     const runId = String(input.runId ?? '').trim();
     if (!/^[a-zA-Z0-9._:-]{1,64}$/.test(runId)) {
       throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'runId must match ^[a-zA-Z0-9._:-]{1,64}$.', 400);
@@ -1332,22 +1403,29 @@ export class SwarmProtocolEngine {
 
     // Ensure every distinct principal in the roster has an independently provisioned trusted public key
     const trustedKeys: Record<string, string> = {};
-    for (const r of spec.roster) {
-      const pem = input.trustedPublicKeysByPrincipal[r.principalId];
-      if (!pem || !pem.includes('BEGIN PUBLIC KEY')) {
-        throw new SwarmProtocolError(
-          'PROTOCOL_INVALID_SPEC',
-          `Missing independently provisioned Ed25519 public key for principal "${r.principalId}".`,
-          400,
-        );
+    const identities = new Map<string, string>();
+    for (const { principalId } of spec.roster) {
+      const pem = input.trustedPublicKeysByPrincipal?.[principalId] ??
+        this.policy?.trustedPublicKeysByPrincipal[principalId];
+      if (typeof pem !== 'string' || !pem.trim().startsWith('-----BEGIN PUBLIC KEY-----') ||
+          !pem.trim().endsWith('-----END PUBLIC KEY-----') || pem.split('-----BEGIN').length !== 2) {
+        throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'An independent public key is required for every principal.', 400);
       }
-      // Validate PEM parses cleanly
-      createPublicKey(pem);
-      trustedKeys[r.principalId] = pem;
+      let key;
+      try { key = createPublicKey(pem); }
+      catch { throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'Invalid principal public key.', 400); }
+      const canonical = key.export({ type: 'spki', format: 'pem' }).toString();
+      if (key.asymmetricKeyType !== 'ed25519' || (identities.has(canonical) && identities.get(canonical) !== principalId)) {
+        throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'Each independent principal must have a distinct Ed25519 key.', 400);
+      }
+      identities.set(canonical, principalId);
+      trustedKeys[principalId] = canonical;
     }
-
+    this.assertRuntimePolicy(spec, trustedKeys);
+    const authors = normalizeAuthors(spec, input.optionAuthorsByOption ?? {});
     const bus = new SwarmMessageBus({
       busId: `run-${runId}`,
+      journalMode: 'create',
       storeDir: join(this.storeDir, 'buses'),
       forbiddenCheckoutDirs: this.forbiddenCheckoutDirs,
       journalHmacKey: this.hmacKey,
@@ -1384,7 +1462,7 @@ export class SwarmProtocolEngine {
       spec,
       spec.evidenceRevision,
       advocateAuthorPrincipals,
-      this.nowMs(),
+      this.nowMs(), authors, bus.getSnapshot().runStartedAtMs + spec.budgets.maxWallTimeMs,
     );
 
     const record: PersistedProtocolRunRecord = {
@@ -1400,7 +1478,7 @@ export class SwarmProtocolEngine {
           roundNumber: 1,
           tuple,
           roundTupleDigest,
-          optionAuthorsByOption: structuredClone(input.optionAuthorsByOption ?? {}),
+          optionAuthorsByOption: authors,
           votes: [],
           rejectedVoteAttempts: [],
           finalized: null,
@@ -1417,6 +1495,11 @@ export class SwarmProtocolEngine {
 
   public sendBusMessage(runId: string, input: SwarmBusSendInput): SwarmBusSendResult {
     const { run, bus } = this.getRunAndBus(runId);
+    const round = run.rounds.at(-1)!;
+    if (input.roundNumber !== round.roundNumber || round.finalized) {
+      throw new SwarmProtocolError(round.finalized ? 'ROUND_ALREADY_FINALIZED' : 'MESSAGE_ROUND_MISMATCH',
+        'Messages require the open round.', 409);
+    }
     const res = bus.sendMessage(input);
     // Track any agent who posts advocacy claims so they cannot later act as an unconflicted judge!
     const rosterEntry = run.spec.roster.find((r) => r.agentId === input.senderAgentId);
@@ -1454,11 +1537,14 @@ export class SwarmProtocolEngine {
     }
     const { run, bus } = this.getRunAndBus(runId);
     const snapBefore = bus.getSnapshot();
+    const current = run.rounds.at(-1)!;
+    const now = this.nowMs();
+    if (now >= current.tuple.expiresAtMs) throw new SwarmProtocolError('ROUND_TIMEOUT', 'Run deadline reached.', 409);
 
     // Refuse any attempt to widen spend ceiling during topology switch
     if (
       typeof input.proposedMaxCostMicroUsd === 'number' &&
-      input.proposedMaxCostMicroUsd > run.baselineMaxCostMicroUsd
+      input.proposedMaxCostMicroUsd > Math.min(run.baselineMaxCostMicroUsd, snapBefore.budgets.maxMeteredCostMicroUsd)
     ) {
       throw new SwarmProtocolError(
         'PERMISSION_EXPANSION_FORBIDDEN',
@@ -1470,16 +1556,17 @@ export class SwarmProtocolEngine {
     // Refuse any attempt to widen channel writers/readers beyond baseline permissions
     if (input.proposedChannels) {
       for (const ch of input.proposedChannels) {
-        const baseline = run.baselineChannelKeys[ch.channelId];
-        if (!baseline) {
+        const baseline = run.baselineChannelKeys[ch?.channelId];
+        const live = snapBefore.channels.find(c => c.channelId === ch?.channelId);
+        if (!baseline || !live || live.kind !== ch.kind || !Array.isArray(ch.writers) || !Array.isArray(ch.readers)) {
           throw new SwarmProtocolError(
             'PERMISSION_EXPANSION_FORBIDDEN',
-            `Switching topology cannot introduce unauthorized channel "${ch.channelId}".`,
+            `Switching topology cannot introduce unauthorized channel "${ch?.channelId}".`,
             403,
           );
         }
         for (const w of ch.writers) {
-          if (!baseline.writers.includes(w)) {
+          if (!baseline.writers.includes(w) || !live.writers.includes(w)) {
             throw new SwarmProtocolError(
               'PERMISSION_EXPANSION_FORBIDDEN',
               `Switching topology cannot expand writers on "${ch.channelId}" to include "${w}".`,
@@ -1488,7 +1575,7 @@ export class SwarmProtocolEngine {
           }
         }
         for (const r of ch.readers) {
-          if (!baseline.readers.includes(r)) {
+          if (!baseline.readers.includes(r) || !live.readers.includes(r)) {
             throw new SwarmProtocolError(
               'PERMISSION_EXPANSION_FORBIDDEN',
               `Switching topology cannot expand readers on "${ch.channelId}" to include "${r}".`,
@@ -1497,7 +1584,6 @@ export class SwarmProtocolEngine {
           }
         }
         // Narrowing ACLs is permitted
-        bus.updateChannelAcl(ch.channelId, { writers: ch.writers, readers: ch.readers });
       }
     }
 
@@ -1510,8 +1596,16 @@ export class SwarmProtocolEngine {
       );
     }
     const fromProtocol = run.activeProtocol;
-    run.activeProtocol = input.toProtocol;
-    const nextEvidence = input.evidenceRevision?.trim() || run.spec.evidenceRevision;
+    const nextEvidence = input.evidenceRevision?.trim() || current.tuple.evidenceRevision;
+    if (nextEvidence.length > 128) throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'Invalid evidence revision.', 400);
+    if (input.toProtocol === 'adversarial_debate' &&
+        (!run.spec.roster.some(r => r.role === 'advocate_pro') || !run.spec.roster.some(r => r.role === 'advocate_con') ||
+          !current.tuple.judgeEligibility.eligibleJudgePrincipals.length)) {
+      throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'Debate requires two advocates and an independent judge.', 400);
+    }
+    if (input.toProtocol === 'hierarchical' && !run.spec.roster.some(r => r.role === 'lead')) {
+      throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'Hierarchical protocol requires a lead.', 400);
+    }
     const { tuple, roundTupleDigest } = buildFrozenTuple(
       runId,
       nextRoundNumber,
@@ -1519,8 +1613,13 @@ export class SwarmProtocolEngine {
       run.spec,
       nextEvidence,
       run.advocateAuthorPrincipals,
-      this.nowMs(),
+      now, current.optionAuthorsByOption, current.tuple.expiresAtMs,
     );
+    if (input.proposedChannels?.length || input.proposedMaxCostMicroUsd !== undefined) {
+      bus.restrictPolicy(input.proposedChannels ?? [], input.proposedMaxCostMicroUsd);
+    }
+    run.spec.evidenceRevision = nextEvidence;
+    run.activeProtocol = input.toProtocol;
     run.rounds.push({
       roundNumber: nextRoundNumber,
       tuple,
@@ -1557,7 +1656,12 @@ export class SwarmProtocolEngine {
         429,
       );
     }
-    const evidenceRevision = opts?.evidenceRevision?.trim() || run.spec.evidenceRevision;
+    const current = run.rounds.at(-1)!;
+    const now = this.nowMs();
+    if (now >= current.tuple.expiresAtMs) throw new SwarmProtocolError('ROUND_TIMEOUT', 'Run deadline reached.', 409);
+    const authors = normalizeAuthors(run.spec, opts?.optionAuthorsByOption ?? current.optionAuthorsByOption);
+    const evidenceRevision = opts?.evidenceRevision?.trim() || current.tuple.evidenceRevision;
+    if (evidenceRevision.length > 128) throw new SwarmProtocolError('PROTOCOL_INVALID_SPEC', 'Invalid evidence revision.', 400);
     run.spec.evidenceRevision = evidenceRevision;
     const { tuple, roundTupleDigest } = buildFrozenTuple(
       runId,
@@ -1566,13 +1670,13 @@ export class SwarmProtocolEngine {
       run.spec,
       evidenceRevision,
       run.advocateAuthorPrincipals,
-      this.nowMs(),
+      now, authors, current.tuple.expiresAtMs,
     );
     const round: SwarmProtocolRoundState = {
       roundNumber: nextRoundNumber,
       tuple,
       roundTupleDigest,
-      optionAuthorsByOption: structuredClone(opts?.optionAuthorsByOption ?? run.rounds[run.rounds.length - 1]!.optionAuthorsByOption),
+      optionAuthorsByOption: authors,
       votes: [],
       rejectedVoteAttempts: [],
       finalized: null,
@@ -1605,6 +1709,11 @@ export class SwarmProtocolEngine {
     }
 
     // 1. Cross-round replay detection
+    if (this.nowMs() >= currentRound.tuple.expiresAtMs) reject('ROUND_TIMEOUT', 409, 'Voting deadline reached.');
+    if (typeof vote.nonce !== 'string' || !vote.nonce.trim() || vote.nonce.length > 256 ||
+        typeof vote.rationale !== 'string' || vote.rationale.length > 500 || typeof vote.signatureBase64 !== 'string') {
+      reject('FORGED_VOTE_REJECTED', 403, 'Invalid vote fields.');
+    }
     if (vote.roundNumber !== currentRound.roundNumber) {
       reject(
         'VOTE_ROUND_REPLAY',
@@ -1762,7 +1871,8 @@ export class SwarmProtocolEngine {
     let outcome: SwarmConsensusOutcome;
     let winnerOptionId: string | null = null;
 
-    if (now > round.tuple.expiresAtMs && substantiveVotes.length < round.tuple.quorum) {
+    if (now >= round.tuple.expiresAtMs && (substantiveVotes.length < round.tuple.quorum ||
+        (round.tuple.judgeEligibility.required && !judgeVote))) {
       outcome = round.tuple.timeoutRule === 'escalate_human' ? 'escalate_human' : 'unresolved_timeout';
     } else if (round.tuple.judgeEligibility.required && !judgeVote) {
       outcome = 'unresolved_missing_judge';
@@ -1822,6 +1932,7 @@ export class SwarmProtocolEngine {
   }
 
   public listRunSummaries(): SwarmProtocolRunPublicSummary[] {
+    this.assertCurrent();
     return Object.keys(this.runs)
       .sort()
       .map((id) => this.getRunSummary(id));
@@ -1869,17 +1980,17 @@ export function buildCanonicalProtocolYaml(protocol: SwarmProtocolKind, opts?: {
   evidenceRevision?: string;
   options?: string[];
 }): string {
-  const q = (opts?.question ?? DEFAULT_COMPARISON_QUESTION).replace(/"/g, '\\"');
-  const rev = opts?.evidenceRevision ?? DEFAULT_COMPARISON_EVIDENCE_REV;
+  const q = JSON.stringify(opts?.question ?? DEFAULT_COMPARISON_QUESTION);
+  const rev = JSON.stringify(opts?.evidenceRevision ?? DEFAULT_COMPARISON_EVIDENCE_REV);
   const options = opts?.options ?? DEFAULT_COMPARISON_OPTIONS;
-  const optYaml = options.map((o) => `  - "${o}"`).join('\n');
+  const optYaml = options.map(o => `  - ${JSON.stringify(o)}`).join('\n');
 
   if (protocol === 'hierarchical') {
     return `schemaVersion: swarm-protocol/v1
 name: Hierarchical Architecture Review
 protocol: hierarchical
 executionMode: scripted_offline_fixture
-question: "${q}"
+question: ${q}
 evidenceRevision: ${rev}
 options:
 ${optYaml}
@@ -1935,7 +2046,7 @@ consensus:
 name: Peer-to-Peer Mesh Evaluation
 protocol: peer_to_peer
 executionMode: scripted_offline_fixture
-question: "${q}"
+question: ${q}
 evidenceRevision: ${rev}
 options:
 ${optYaml}
@@ -1988,7 +2099,7 @@ consensus:
 name: Adversarial Structured Debate
 protocol: adversarial_debate
 executionMode: scripted_offline_fixture
-question: "${q}"
+question: ${q}
 evidenceRevision: ${rev}
 options:
 ${optYaml}
@@ -2041,7 +2152,7 @@ consensus:
 name: Self-Organizing Blackboard Swarm
 protocol: self_organizing
 executionMode: scripted_offline_fixture
-question: "${q}"
+question: ${q}
 evidenceRevision: ${rev}
 options:
 ${optYaml}
@@ -2095,9 +2206,9 @@ export function runThreeProtocolComparison(opts: {
   options?: string[];
   nowMs?: () => number;
 }): ThreeProtocolComparisonReport {
-  const question = opts.question ?? DEFAULT_COMPARISON_QUESTION;
-  const evidenceRevision = opts.evidenceRevision ?? DEFAULT_COMPARISON_EVIDENCE_REV;
-  const options = opts.options ?? [...DEFAULT_COMPARISON_OPTIONS];
+  const question = (opts.question ?? DEFAULT_COMPARISON_QUESTION).trim();
+  const evidenceRevision = (opts.evidenceRevision ?? DEFAULT_COMPARISON_EVIDENCE_REV).trim();
+  const options = (opts.options ?? DEFAULT_COMPARISON_OPTIONS).map(o => o.trim());
   const nowFn = opts.nowMs ?? (() => Date.now());
   const engine = new SwarmProtocolEngine({
     storeDir: opts.storeDir,
@@ -2153,7 +2264,7 @@ export function runThreeProtocolComparison(opts: {
         ['lead-arch', 'principal-lead', options[0]!, 'Tiered specialist verification supports canary migration.'],
         ['mgr-reliability', 'principal-mgr', options[0]!, 'Rollback bounds verified under rev3 evidence.'],
         ['spec-idempotency', 'principal-spec-1', options[0]!, 'Idempotency ledger closes duplicate-delivery risk.'],
-        ['spec-latency', 'principal-spec-2', options[2]!, 'Prefer extra Q3 load soak despite latency gains.'],
+        ['spec-latency', 'principal-spec-2', options[2] ?? options[1]!, 'Prefer extra load testing before rollout.'],
       ] as const) {
         const vote = signProtocolVote(
           { runId, roundNumber: 1, roundTupleDigest: digest, voterAgentId: agentId, voterPrincipalId: principalId, optionId, evidenceRevision, nonce: `n-${agentId}`, rationale },
@@ -2173,8 +2284,9 @@ export function runThreeProtocolComparison(opts: {
       engine.sendBusMessage(runId, { messageId: 'p-7', senderAgentId: 'peer-sre', channelId: 'board-critique', roundNumber: 1, content: 'Final readiness note.' });
       try {
         engine.sendBusMessage(runId, { messageId: 'p-8-overcap', senderAgentId: 'peer-sre', channelId: 'board-critique', roundNumber: 1, content: 'Excessive peer chatter over cap!' });
-      } catch {
-        // Expected 429 AGENT_SEND_BUDGET_EXCEEDED recorded in bus refusalLog
+        throw new Error('Peer comparison did not enforce the message limit.');
+      } catch (err) {
+        if (!(err instanceof SwarmMessageBusError) || err.code !== 'AGENT_SEND_BUDGET_EXCEEDED') throw err;
       }
 
       for (const [agentId, principalId, optionId, rationale] of [
@@ -2200,7 +2312,7 @@ export function runThreeProtocolComparison(opts: {
 
       for (const [agentId, principalId, optionId, rationale] of [
         ['advocate-pro', 'principal-pro', options[0]!, 'Fenced reconciliation closes split-brain objection.'],
-        ['advocate-con', 'principal-con', options[2]!, 'Prefer Q3 soak audit before broad regional rollout.'],
+        ['advocate-con', 'principal-con', options[2] ?? options[1]!, 'Prefer more testing before broad regional rollout.'],
         ['verifier-peer', 'principal-verifier', options[0]!, 'Evidence rev3 verifies fencing and idempotency checks.'],
         ['independent-judge', 'principal-judge', options[0]!, 'Unconflicted judge ruling: PRO evidence + canary rollback meets acceptance criteria while preserving CON dissent for Q3 review.'],
       ] as const) {

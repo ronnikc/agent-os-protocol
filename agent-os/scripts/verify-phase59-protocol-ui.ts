@@ -28,7 +28,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
 import WebSocket from 'ws';
-import type { LobbySession } from '@agent-os-protocol/protocol-core';
+import { runThreeProtocolComparison, generatePrincipalKeyPair, parseSwarmProtocolYaml, buildCanonicalProtocolYaml, type LobbySession } from '@agent-os-protocol/protocol-core';
 import { SqliteLobbyStore, startLobbyServer } from '../../packages/lobby-server/src/index.js';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 import {
@@ -311,6 +311,23 @@ async function main(): Promise<void> {
     assert.deepEqual(res.threeComparisonProtocols, ['hierarchical', 'peer_to_peer', 'adversarial_debate']);
     assert.equal(dataset.busMessagesNeverCountAsVotes, true);
     assert.equal(dataset.costUsd, 0);
+    const storeDir = mkdtempSync(join(tmpdir(), 'p59-parity-'));
+    try {
+      const actual = runThreeProtocolComparison({ storeDir });
+      assert.equal(dataset.identicalInputsDigest, actual.identicalInputsDigest);
+      assert.equal(dataset.question, actual.question);
+      assert.equal(dataset.evidenceRevision, actual.evidenceRevision);
+      for (const row of actual.results) {
+        const shown = dataset.scenarios.find(s => s.protocol === row.protocol)!;
+        assert.equal(shown.refusalCount, row.refusalCount, row.protocol);
+        assert.equal(shown.messageCount, row.messageCount);
+        assert.equal(shown.validDistinctVotes, row.validDistinctVotes);
+        assert.equal(shown.quorumRequired, row.quorumRequired);
+        assert.equal(shown.winnerOptionId, row.winnerOptionId);
+        assert.equal(shown.dissent.length, row.dissentCount);
+        assert.equal(shown.outcome, row.outcome);
+      }
+    } finally { rmSync(storeDir, { recursive: true, force: true }); }
   });
 
   // 2. Static strict-CSP audit
@@ -511,6 +528,25 @@ async function main(): Promise<void> {
   const ownerToken = issueSessionToken(ownerDid, lobbyId);
   const hostedSrv = await startLobbyServer({ port: 0, store: hostedStore, autoDefaultLobby: false });
   const hostedBase = `http://127.0.0.1:${hostedSrv.port}`;
+  const seedFlow = async (base: string, headers: Record<string, string>) => {
+    const spec = parseSwarmProtocolYaml(buildCanonicalProtocolYaml('peer_to_peer'));
+    const trustedPublicKeysByPrincipal = Object.fromEntries(spec.roster.map(({ principalId }) =>
+      [principalId, generatePrincipalKeyPair(principalId).publicKeyPem]));
+    for (const [route, body, expected] of [
+      ['/runs', { runId: 'flow-check', spec, trustedPublicKeysByPrincipal }, 201],
+      ['/runs/flow-check/send', { messageId: 'sample', senderAgentId: 'peer-sre', channelId: 'board-evidence',
+        content: 'private fixture content', roundNumber: 1 }, 200],
+    ] as const) {
+      const res = await fetch(base + route, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(body) });
+      assert.equal(res.status, expected, await res.text());
+    }
+    const status = await fetch(base + '/status', { headers });
+    const raw = await status.text();
+    assert.equal(status.status, 200);
+    assert.ok(!raw.includes('private fixture content'));
+    assert.equal(JSON.parse(raw).runs[0].busSnapshot.messageCount, 1);
+  };
 
   let chromeProc: ChildProcess | null = null;
   let cdp: SimpleCdpClient | null = null;
@@ -540,6 +576,14 @@ async function main(): Promise<void> {
         assert.ok(title.length > 5);
       }
 
+      const focused = await cdp!.eval<string>(`(() => {
+        const tab = document.querySelector('[data-testid="spr-tablist"] [aria-selected="true"]');
+        tab.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+        return document.activeElement?.getAttribute('data-testid');
+      })()`);
+      assert.equal(focused, 'spr-tab-hierarchical');
+      const counts = await cdp!.eval<string[]>(`Array.from(document.querySelectorAll('[data-testid="spr-comparison-table"] tbody tr'), row => row.children[5].textContent)`);
+      assert.deepEqual(counts, ['5 (0 blocked)', '7 (1 blocked)', '5 (0 blocked)']);
       assert.equal(cdp!.networkRequests.length, initialReqs, 'Offline replay interactions must emit 0 network calls');
       const externalReqs = cdp!.networkRequests.filter((r) => !r.url.startsWith(siteBase) && !r.url.startsWith('data:'));
       assert.equal(externalReqs.length, 0, `Unexpected external requests: ${JSON.stringify(externalReqs)}`);
@@ -577,6 +621,13 @@ async function main(): Promise<void> {
         assert.equal(sel, 'true');
       }
 
+      const desktopFocus = await cdp!.eval<string>(`(() => {
+        document.querySelector('[data-testid="p59-tab-adversarial_debate"]').dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+        return document.activeElement?.getAttribute('data-testid');
+      })()`);
+      assert.equal(desktopFocus, 'p59-tab-self_organizing');
+      await seedFlow(deskBase + '/api/workbench/phase59', { Origin: deskBase, 'X-Agent-OS-Operator-Session': opSecret });
       // Switch to Live Server Engine and execute real server-side /api/workbench/phase59/compare
       await cdp!.eval(`document.querySelector('[data-testid="p59-view-live"]').click()`);
       await cdp!.waitForSelector('[data-testid="p59-load-live-btn"]');
@@ -584,6 +635,8 @@ async function main(): Promise<void> {
       await cdp!.waitForSelector('[data-testid="p59-live-snapshot"]');
       await cdp!.eval(`document.querySelector('[data-testid="p59-run-live-compare-btn"]').click()`);
       await cdp!.waitForSelector('[data-testid="p59-live-comparison-results"]');
+      const flow = await cdp!.eval<string>(`document.querySelector('[data-testid="p59-run-flow"]')?.textContent || ''`);
+      assert.match(flow, /peer-sre.*board-evidence/);
       const modeTxt = await cdp!.eval<string>(`document.querySelector('[data-testid="p59-live-compare-mode"]').textContent`);
       assert.equal(modeTxt.trim(), 'scripted_offline_fixture');
 
@@ -640,6 +693,13 @@ async function main(): Promise<void> {
       const protoTitle = await cdp!.eval<string>(`document.querySelector('[data-testid="hosted-p59-active-title"]').textContent`);
       assert.match(protoTitle, /Peer-to-Peer/i);
 
+      await cdp!.eval(`document.querySelector('[data-testid="hosted-p59-tab-peer_to_peer"]').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))`);
+      assert.equal(await cdp!.eval<string>(`document.querySelector('[data-testid="hosted-p59-tab-hierarchical"]').getAttribute('aria-selected')`), 'true');
+      const hostedCounts = await cdp!.eval<string[]>(`Array.from(document.querySelectorAll('[data-testid="hosted-p59-table"] tbody tr'), row => row.children[5].textContent)`);
+      assert.deepEqual(hostedCounts, ['5 (0 blocked)', '7 (1 blocked)', '5 (0 blocked)']);
+      await seedFlow(hostedBase + '/api/v1/agent-lobby/lobbies/' + encodeURIComponent(lobbyId) + '/swarm-protocols',
+        { Authorization: 'Bearer ' + ownerToken });
       // Switch to live protocols -> inspect live -> run server-side 3-protocol comparison
       await cdp!.eval(`document.querySelector('[data-testid="hosted-p59-mode-live"]').click()`);
       await cdp!.waitForSelector('[data-testid="hosted-p59-load-live"]');
@@ -653,6 +713,9 @@ async function main(): Promise<void> {
         if (cmpState === 'scripted_offline_fixture') break;
         await new Promise((r) => setTimeout(r, 100));
       }
+      assert.equal(await cdp!.eval<number>(`document.querySelectorAll('[data-testid="hosted-p59-results"] article').length`), 3);
+      const flow = await cdp!.eval<string>(`document.querySelector('[data-testid="hosted-p59-run-flow"]')?.textContent || ''`);
+      assert.match(flow, /peer-sre.*board-evidence/);
       assert.equal(cmpState, 'scripted_offline_fixture');
 
       const hostedInline = await cdp!.eval<number>(`document.querySelector('[data-testid="hosted-p59-panel"]').querySelectorAll('[style]').length`);

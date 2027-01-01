@@ -25,7 +25,7 @@ import {
   SwarmMessageBusError,
   SwarmProtocolEngine,
   SwarmProtocolError,
-  assertSafeSwarmBusStorageDir,
+  resolveSwarmRuntimeStorage,
   parseSwarmProtocolYaml,
   runThreeProtocolComparison,
   type LobbySession,
@@ -67,17 +67,15 @@ function getOrCreateLobbyState(
   if (existing) return existing;
 
   const lobbyHash = createHash('sha256').update(lobbyId).digest('hex').slice(0, 24);
-  const ephemeralNonce = `${process.pid}-${randomBytes(6).toString('hex')}`;
   const baseRoot = process.env.AGENT_OS_PHASE59_STATE_DIR?.trim() || join(tmpdir(), 'agent-os-lobby-phase59');
-  const rootDir = assertSafeSwarmBusStorageDir(
-    join(baseRoot, `lobby-${lobbyHash}-${ephemeralNonce}`),
-    [process.cwd()],
+  const { root: rootDir, journalHmacKey, runtimePolicy } = resolveSwarmRuntimeStorage(
+    `lobby-${lobbyHash}`, baseRoot, [process.cwd()],
   );
   const state: HostedSwarmProtocolState = {
     engine: new SwarmProtocolEngine({
       storeDir: join(rootDir, 'engine'),
       forbiddenCheckoutDirs: [process.cwd()],
-      journalHmacKey: randomBytes(32),
+      journalHmacKey, runtimePolicy,
       nowMs,
     }),
     compareDir: join(rootDir, 'comparisons'),
@@ -207,7 +205,7 @@ export async function handleHostedSwarmProtocolRoutes(
 
     // Re-evaluate LIVE RBAC after async body read so mid-request revocation fails closed
     const liveActor = await resolveActor();
-    if (!liveActor.identity || !liveActor.isManager) {
+    if (!liveActor.identity || liveActor.identity !== actor.identity || !liveActor.isManager) {
       ctx.json({ ok: false, code: 'ACCESS_REVOKED', error: 'Manager privileges revoked before commit.' }, 403);
       return true;
     }
@@ -249,7 +247,7 @@ export async function handleHostedSwarmProtocolRoutes(
             ? (body.optionAuthorsByOption as Record<string, string[]>)
             : undefined,
         allowPositiveMeteredSpend: body.allowPositiveMeteredSpend === true,
-        spendAuthorizedBy: typeof body.spendAuthorizedBy === 'string' ? body.spendAuthorizedBy : undefined,
+        spendAuthorizedBy: liveActor.identity,
       });
       ctx.json({ ok: true, run }, 201);
       return true;
@@ -305,11 +303,11 @@ export async function handleHostedSwarmProtocolRoutes(
     return true;
   } catch (err) {
     if (err instanceof SwarmProtocolError || err instanceof SwarmMessageBusError) {
-      ctx.json({ ok: false, code: err.code, error: err.message, details: err.details ?? undefined }, err.status);
+      ctx.json({ ok: false, code: err.code, error: err.code === 'BUS_STORAGE_UNSAFE_PATH' ? 'Invalid swarm storage configuration.' : err.message, details: err.details ?? undefined }, err.status);
       return true;
     }
     ctx.json(
-      { ok: false, code: 'PHASE59_INTERNAL_ERROR', error: err instanceof Error ? err.message : String(err) },
+      { ok: false, code: 'PHASE59_INTERNAL_ERROR', error: 'Swarm protocol request failed.' },
       500,
     );
     return true;

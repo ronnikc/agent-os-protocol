@@ -1802,6 +1802,8 @@ pre,
 }
 
 .p59-mini-card {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
   padding: 0.5rem 0.6rem;
   border: 1px solid var(--wb-border);
   border-radius: 0.45rem;

@@ -2534,6 +2534,21 @@ body.p39-role-panel {
   font-size: 0.74rem;
 }
 
+.p59-hosted-runs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: .6rem;
+  margin-block: .75rem;
+}
+.p59-hosted-runs article {
+  padding: .75rem;
+  border: 1px solid var(--p41-edge);
+  border-radius: .5rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.p59-hosted-runs p { margin-block: .25rem; }
+
 .p59-hosted-progress {
   appearance: none;
   border: 0 solid;

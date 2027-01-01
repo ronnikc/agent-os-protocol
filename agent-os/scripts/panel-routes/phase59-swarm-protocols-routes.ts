@@ -22,7 +22,7 @@ import {
   SwarmMessageBusError,
   SwarmProtocolEngine,
   SwarmProtocolError,
-  assertSafeSwarmBusStorageDir,
+  resolveSwarmRuntimeStorage,
   getDefaultOsUserDataDir,
   parseSwarmProtocolYaml,
   runThreeProtocolComparison,
@@ -47,7 +47,7 @@ function sendPhase59Error(ctx: PanelRouteContext, err: unknown): void {
   if (err instanceof SwarmProtocolError || err instanceof SwarmMessageBusError) {
     ctx.sendJson(
       ctx.res,
-      { ok: false, code: err.code, error: err.message, details: err.details ?? undefined },
+      { ok: false, code: err.code, error: err.code === 'BUS_STORAGE_UNSAFE_PATH' ? 'Invalid swarm storage configuration.' : err.message, details: err.details ?? undefined },
       err.status,
       ctx.req,
     );
@@ -58,7 +58,7 @@ function sendPhase59Error(ctx: PanelRouteContext, err: unknown): void {
     {
       ok: false,
       code: 'PHASE59_INTERNAL_ERROR',
-      error: err instanceof Error ? err.message : String(err),
+      error: 'Swarm protocol request failed.',
     },
     500,
     ctx.req,
@@ -93,10 +93,8 @@ export class DesktopPhase59SwarmProtocolRuntime {
         ? resolve(process.env.AGENT_OS_PHASE59_STATE_DIR.trim())
         : join(getDefaultOsUserDataDir(), 'phase59-swarm-protocols');
 
-    const ephemeralSuffix = opts.journalHmacKey ? '' : `-${process.pid}-${randomBytes(6).toString('hex')}`;
-    const rootDir = assertSafeSwarmBusStorageDir(
-      join(baseRoot, `desktop-${scopeHash}${ephemeralSuffix}`),
-      this.forbiddenCheckoutDirs,
+    const { root: rootDir, journalHmacKey, runtimePolicy } = resolveSwarmRuntimeStorage(
+      `desktop-${scopeHash}`, baseRoot, this.forbiddenCheckoutDirs, opts.journalHmacKey,
     );
     this.storeDir = join(rootDir, 'engine');
     this.compareDir = join(rootDir, 'comparisons');
@@ -105,7 +103,7 @@ export class DesktopPhase59SwarmProtocolRuntime {
     this.engine = new SwarmProtocolEngine({
       storeDir: this.storeDir,
       forbiddenCheckoutDirs: this.forbiddenCheckoutDirs,
-      journalHmacKey: opts.journalHmacKey ?? randomBytes(32),
+      journalHmacKey, runtimePolicy,
       nowMs: opts.nowMs,
     });
   }
@@ -131,7 +129,7 @@ export class DesktopPhase59SwarmProtocolRuntime {
 
 export async function handleDesktopPhase59SwarmProtocolRoutes(
   ctx: PanelRouteContext,
-  runtime: DesktopPhase59SwarmProtocolRuntime,
+  source: DesktopPhase59SwarmProtocolRuntime | (() => DesktopPhase59SwarmProtocolRuntime),
   deps: DesktopPhase59SwarmProtocolDeps,
 ): Promise<boolean> {
   const { req, res, path, method, parseBody, sendJson } = ctx;
@@ -165,7 +163,15 @@ export async function handleDesktopPhase59SwarmProtocolRoutes(
   }
 
   try {
-    // GET /api/workbench/phase59/status
+    const runtime = typeof source === 'function' ? source() : source;
+    const workspace = deps.getActiveWorkspaceDir();
+    const read = async () => {
+      const body = await parseBody(req);
+      if (!deps.operator?.isOperatorBrowserRequest(req) || deps.getActiveWorkspaceDir() !== workspace) {
+        throw new SwarmProtocolError('PERMISSION_EXPANSION_FORBIDDEN', 'Operator or workspace changed before commit.', 403);
+      }
+      return body;
+    };
     if (path === '/api/workbench/phase59/status' && method === 'GET') {
       const runs = runtime.engine.listRunSummaries();
       sendJson(
@@ -190,7 +196,7 @@ export async function handleDesktopPhase59SwarmProtocolRoutes(
 
     // POST /api/workbench/phase59/validate-yaml
     if (path === '/api/workbench/phase59/validate-yaml' && method === 'POST') {
-      const body = await parseBody(req);
+      const body = await read();
       const spec = parseSwarmProtocolYaml(String(body.yaml ?? ''));
       sendJson(res, { ok: true, valid: true, spec }, 200, req);
       return true;
@@ -198,7 +204,7 @@ export async function handleDesktopPhase59SwarmProtocolRoutes(
 
     // POST /api/workbench/phase59/compare
     if (path === '/api/workbench/phase59/compare' && method === 'POST') {
-      const body = await parseBody(req);
+      const body = await read();
       const report = runtime.runComparison({
         question: typeof body.question === 'string' && body.question.trim() ? body.question.trim() : undefined,
         evidenceRevision:
@@ -217,7 +223,7 @@ export async function handleDesktopPhase59SwarmProtocolRoutes(
 
     // POST /api/workbench/phase59/runs
     if (path === '/api/workbench/phase59/runs' && method === 'POST') {
-      const body = await parseBody(req);
+      const body = await read();
       const run = runtime.engine.createRun({
         runId: String(body.runId ?? '').trim(),
         specOrYaml: typeof body.yaml === 'string' ? body.yaml : (body.spec as SwarmProtocolSpec),
@@ -241,7 +247,7 @@ export async function handleDesktopPhase59SwarmProtocolRoutes(
     const sendMatch = path.match(/^\/api\/workbench\/phase59\/runs\/([^/]+)\/send$/);
     if (sendMatch && method === 'POST') {
       const runId = decodeURIComponent(sendMatch[1]!);
-      const body = await parseBody(req);
+      const body = await read();
       const result = runtime.engine.sendBusMessage(runId, {
         messageId: String(body.messageId ?? ''),
         senderAgentId: String(body.senderAgentId ?? ''),
@@ -259,7 +265,7 @@ export async function handleDesktopPhase59SwarmProtocolRoutes(
     const switchMatch = path.match(/^\/api\/workbench\/phase59\/runs\/([^/]+)\/switch-protocol$/);
     if (switchMatch && method === 'POST') {
       const runId = decodeURIComponent(switchMatch[1]!);
-      const body = await parseBody(req);
+      const body = await read();
       const run = runtime.engine.switchProtocol(runId, {
         toProtocol: String(body.toProtocol ?? '') as SwarmProtocolKind,
         proposedChannels: Array.isArray(body.proposedChannels) ? body.proposedChannels : undefined,
@@ -276,7 +282,7 @@ export async function handleDesktopPhase59SwarmProtocolRoutes(
     const voteMatch = path.match(/^\/api\/workbench\/phase59\/runs\/([^/]+)\/vote$/);
     if (voteMatch && method === 'POST') {
       const runId = decodeURIComponent(voteMatch[1]!);
-      const body = await parseBody(req);
+      const body = await read();
       const vote = runtime.engine.submitAuthenticatedVote(runId, body as unknown as SignedProtocolVoteInput);
       sendJson(res, { ok: true, vote }, 200, req);
       return true;

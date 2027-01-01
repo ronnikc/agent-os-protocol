@@ -3038,7 +3038,11 @@ export interface WorkbenchPhase59StatusView {
     executionMode: 'scripted_offline_fixture' | 'live_model_run';
     evidenceRevision: string;
     currentRoundNumber: number;
+    rounds: Array<{ votes: Array<{ optionId: string }>; tuple: { quorum: number };
+      finalized: { outcome: string; dissent: unknown[] } | null }>;
     busSnapshot: {
+      recentFlow: Array<{ seq: number; roundNumber: number; senderAgentId: string; channelId: string; recipientCount: number }>;
+      budgets: { maxRunMessages: number; maxMeteredCostMicroUsd: number };
       messageCount: number;
       refusalCount: number;
       spentCostMicroUsd: number;

@@ -41,7 +41,7 @@ import {
   realpathSync,
   renameSync,
   unlinkSync,
-  writeSync,
+  writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { canonicalDecisionJson } from './decision-receipts.js';
@@ -218,6 +218,7 @@ export interface SwarmBusSnapshot {
   activeInferenceSlots: number;
   fencedInferenceSlots: number;
   pendingTotalQueueDepth: number;
+  recentFlow: Array<{ seq: number; roundNumber: number; senderAgentId: string; channelId: string; recipientCount: number }>;
   refusalCount: number;
   hasUncertainReservations: boolean;
   principals: SwarmBusPrincipal[];
@@ -260,6 +261,8 @@ export interface SwarmMessageBusOptions {
   forbiddenCheckoutDirs?: string[];
   /** 32-byte key (Buffer or base64) for authenticating the journal across restarts. */
   journalHmacKey?: Buffer | string;
+  /** A persisted run must open its original journal, never initialize an empty replacement. */
+  journalMode?: 'open' | 'create';
   budgets?: Partial<SwarmBusBudgetLimits>;
   allowPositiveMeteredSpend?: boolean;
   spendAuthorizedBy?: string;
@@ -298,7 +301,7 @@ function sha256Hex(input: string | Buffer): string {
 }
 
 function assertSafeId(value: unknown, label: string): string {
-  if (typeof value !== 'string' || !SAFE_ID_RE.test(value)) {
+  if (typeof value !== 'string' || !SAFE_ID_RE.test(value) || Object.hasOwn(Object.prototype, value)) {
     throw new SwarmMessageBusError(
       'BUS_INVALID_INPUT',
       `${label} must match ${SAFE_ID_RE.source}`,
@@ -394,6 +397,11 @@ export function assertSafeSwarmBusStorageDir(
       403,
     );
   }
+  for (let dir = canonical; dirname(dir) !== dir; dir = dirname(dir)) {
+    if (existsSync(join(dir, '.git'))) {
+      throw new SwarmMessageBusError('BUS_STORAGE_UNSAFE_PATH', 'State must live outside all checkouts.', 403);
+    }
+  }
   for (const forbidden of forbiddenCheckoutDirs) {
     if (!forbidden) continue;
     const canonicalForbidden = resolveCanonicalOrAncestor(forbidden);
@@ -417,7 +425,51 @@ export function assertSafeSwarmBusStorageDir(
   return realpathSync(normalizedRaw);
 }
 
-function validateBudgetLimits(
+export interface SwarmRuntimePolicy {
+  trustedPublicKeysByPrincipal: Record<string, string>;
+  maxMeteredCostMicroUsd: number;
+}
+
+/** A configured restart must never fall back to temporary keys or a fresh ledger. */
+export function resolveSwarmRuntimeStorage(scope: string, temporaryRoot: string, forbidden: string[], key?: string | Buffer) {
+  const base = process.env.AGENT_OS_SWARM_BUS_STORE_DIR?.trim();
+  const file = process.env.AGENT_OS_SWARM_BUS_KEYS_FILE?.trim();
+  const runtimePolicy: SwarmRuntimePolicy = { trustedPublicKeysByPrincipal: {}, maxMeteredCostMicroUsd: 0 };
+  if (!base && !file) {
+    const suffix = key ? '' : '-' + randomBytes(12).toString('hex');
+    const root = assertSafeSwarmBusStorageDir(join(temporaryRoot, scope + suffix), forbidden);
+    return { root, journalHmacKey: key ?? randomBytes(32), runtimePolicy };
+  }
+  try {
+    if (!base || !file || !isAbsolute(base) || !isAbsolute(file)) throw new Error();
+    assertNoLinksAlongPath(file);
+    const st = lstatSync(file);
+    const path = realpathSync(file);
+    if (!st.isFile() || st.nlink !== 1 || st.size > 65536 ||
+        (process.platform !== 'win32' && (st.mode & 0o077) !== 0) ||
+        [...forbidden, base].some(dir => isPathInsideOrEqual(path, resolveCanonicalOrAncestor(dir)))) throw new Error();
+    for (let dir = dirname(path); dir !== dirname(dir); dir = dirname(dir)) {
+      if (existsSync(join(dir, '.git'))) throw new Error();
+    }
+    const cfg = JSON.parse(readFileSync(path, 'utf8'));
+    const encoded = cfg.journalHmacKeyBase64;
+    const journalHmacKey = Buffer.from(encoded, 'base64');
+    if (journalHmacKey.length !== 32 || journalHmacKey.toString('base64') !== encoded) throw new Error();
+    const keys = cfg.trustedPublicKeysByPrincipal ?? {};
+    const cap = cfg.maxMeteredCostMicroUsd ?? 0;
+    if (!Number.isSafeInteger(cap) || cap < 0 || cap > 100_000_000 || typeof keys !== 'object' ||
+        Array.isArray(keys) || Object.values(keys).some(k => typeof k !== 'string' ||
+          !k.startsWith('-----BEGIN PUBLIC KEY-----'))) throw new Error();
+    runtimePolicy.trustedPublicKeysByPrincipal = keys;
+    runtimePolicy.maxMeteredCostMicroUsd = cap;
+    const root = assertSafeSwarmBusStorageDir(join(base, scope), forbidden);
+    return { root, journalHmacKey, runtimePolicy };
+  } catch {
+    throw new SwarmMessageBusError('BUS_STORAGE_UNSAFE_PATH', 'Invalid private swarm store or operator key configuration.', 403);
+  }
+}
+
+export function validateBudgetLimits(
   raw: Partial<SwarmBusBudgetLimits> | undefined,
   allowPositiveMeteredSpend: boolean,
   spendAuthorizedBy?: string,
@@ -538,6 +590,42 @@ function computeJournalMac(
   return createHmac('sha256', hmacKey).update(canonical).digest('hex');
 }
 
+// Both the ledger and the round index use the same compare-and-replace discipline.
+// The byte comparison is inside the exclusive lock so a second process cannot lose a commit.
+export function commitSwarmState(path: string, lock: string, previous: string | undefined, next: string): void {
+  assertNoLinksAlongPath(path);
+  let fd: number;
+  try {
+    fd = openSync(lock, 'wx', 0o600);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    throw new SwarmMessageBusError('BUS_LOCK_CONTENTION', 'A swarm commit is in progress. Retry after refresh.', 409);
+  }
+  const tmp = `${path}.${randomBytes(12).toString('hex')}.tmp`;
+  let staged = false;
+  try {
+    const current = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+    if (current !== previous) {
+      throw new SwarmMessageBusError('BUS_LOCK_CONTENTION', 'State changed before commit. Reload before retrying.', 409);
+    }
+    const out = openSync(tmp, 'wx', 0o600);
+    staged = true;
+    try {
+      writeFileSync(out, next, 'utf8');
+      fsyncSync(out);
+    } finally { closeSync(out); }
+    renameSync(tmp, path);
+    staged = false;
+    if (process.platform !== 'win32') {
+      const parent = openSync(dirname(path), 'r');
+      try { fsyncSync(parent); } finally { closeSync(parent); }
+    }
+  } finally {
+    try { if (staged) unlinkSync(tmp); }
+    finally { closeSync(fd); unlinkSync(lock); }
+  }
+}
+
 export class SwarmMessageBus {
   public readonly busId: string;
   public readonly storeDir: string;
@@ -547,6 +635,7 @@ export class SwarmMessageBus {
   private readonly nowMs: () => number;
   private readonly faultHooks?: SwarmBusFaultHooks;
   private state: PersistedBusState;
+  private committed?: string;
 
   constructor(opts: SwarmMessageBusOptions) {
     this.busId = assertSafeId(opts.busId, 'busId');
@@ -558,7 +647,11 @@ export class SwarmMessageBus {
     this.journalPath = join(this.storeDir, `bus-${fileStem}.journal.json`);
     this.lockPath = join(this.storeDir, `bus-${fileStem}.lock`);
 
-    if (existsSync(this.journalPath)) {
+    const found = existsSync(this.journalPath);
+    if ((opts.journalMode === 'open' && !found) || (opts.journalMode === 'create' && found)) {
+      throw new SwarmMessageBusError('BUS_LOG_TAMPERED', 'Protocol index and bus journal disagree. Reconcile the store.', 409);
+    }
+    if (found) {
       this.state = this.loadAndAuthenticateJournal();
       // On restart, any in-flight metered reservation becomes `uncertain_fenced` until reconciled.
       const fenced = this.fenceInterruptedReservationsOnStartup();
@@ -589,42 +682,21 @@ export class SwarmMessageBus {
     }
   }
 
-  private withFileLock<T>(fn: () => T): T {
-    assertNoLinksAlongPath(this.storeDir);
-    let fd: number | null = null;
-    try {
-      fd = openSync(this.lockPath, 'wx', 0o600);
-      writeSync(fd, `${process.pid}:${this.nowMs()}\n`);
-    } catch {
-      throw new SwarmMessageBusError(
-        'BUS_LOCK_CONTENTION',
-        `Exclusive lock already held on "${this.lockPath}".`,
-        409,
-      );
+  private refresh(): void {
+    assertNoLinksAlongPath(this.journalPath);
+    if (!existsSync(this.journalPath)) {
+      throw new SwarmMessageBusError('BUS_LOG_TAMPERED', 'Committed bus journal is missing.', 409);
     }
-    try {
-      return fn();
-    } finally {
-      if (fd !== null) {
-        try {
-          closeSync(fd);
-        } catch {
-          // ignore
-        }
-      }
-      try {
-        unlinkSync(this.lockPath);
-      } catch {
-        // ignore
-      }
-    }
+    const raw = readFileSync(this.journalPath, 'utf8');
+    if (this.committed !== raw) this.state = this.loadAndAuthenticateJournal(raw);
   }
 
-  private loadAndAuthenticateJournal(): PersistedBusState {
+  private loadAndAuthenticateJournal(raw?: string): PersistedBusState {
     assertNoLinksAlongPath(this.journalPath, this.storeDir);
     let parsed: PersistedJournalEnvelope;
     try {
-      parsed = JSON.parse(readFileSync(this.journalPath, 'utf8')) as PersistedJournalEnvelope;
+      raw ??= readFileSync(this.journalPath, 'utf8');
+      parsed = JSON.parse(raw) as PersistedJournalEnvelope;
     } catch (err) {
       throw new SwarmMessageBusError(
         'BUS_LOG_TAMPERED',
@@ -670,6 +742,7 @@ export class SwarmMessageBus {
     if (!chainCheck.ok) {
       throw new SwarmMessageBusError('BUS_LOG_TAMPERED', chainCheck.reason, 409);
     }
+    this.committed = raw;
     return parsed.state;
   }
 
@@ -752,11 +825,8 @@ export class SwarmMessageBus {
   }
 
   private persistState(): void {
-    this.withFileLock(() => {
-      if (this.faultHooks?.beforePersist) {
-        this.faultHooks.beforePersist();
-      }
-      assertNoLinksAlongPath(this.journalPath, this.storeDir);
+    try {
+      this.faultHooks?.beforePersist?.();
       const logRootHash = this.getLogRootHash();
       const envelope: PersistedJournalEnvelope = {
         schemaVersion: SWARM_MESSAGE_BUS_SCHEMA,
@@ -765,24 +835,14 @@ export class SwarmMessageBus {
         state: this.state,
         mac: computeJournalMac(this.hmacKey, this.busId, logRootHash, this.state),
       };
-      const payload = Buffer.from(JSON.stringify(envelope, null, 2), 'utf8');
-      const tmpPath = `${this.journalPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-      const fd = openSync(tmpPath, 'wx', 0o600);
-      try {
-        writeSync(fd, payload);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-      renameSync(tmpPath, this.journalPath);
-      if (process.platform !== 'win32') {
-        try {
-          chmodSync(this.journalPath, 0o600);
-        } catch {
-          // ignore
-        }
-      }
-    });
+      const next = JSON.stringify(envelope);
+      commitSwarmState(this.journalPath, this.lockPath, this.committed, next);
+      this.committed = next;
+    } catch (err) {
+      // This also rolls back delivery intents, ACL changes, refusals and paid-call transitions.
+      if (this.committed) this.state = (JSON.parse(this.committed) as PersistedJournalEnvelope).state;
+      throw err;
+    }
   }
 
   private recordRefusal(
@@ -850,6 +910,7 @@ export class SwarmMessageBus {
     role: string;
     active?: boolean;
   }): SwarmBusPrincipal {
+    this.refresh();
     const agentId = assertSafeId(input.agentId, 'agentId');
     const principalId = assertSafeId(input.principalId, 'principalId');
     const role = assertSafeId(input.role, 'role');
@@ -876,6 +937,7 @@ export class SwarmMessageBus {
   }
 
   public revokePrincipal(targetAgentOrPrincipalId: string, reason = 'operator_revoked'): string[] {
+    this.refresh();
     const target = assertSafeId(targetAgentOrPrincipalId, 'targetAgentOrPrincipalId');
     const revoked: string[] = [];
     const nowIso = new Date(this.nowMs()).toISOString();
@@ -892,7 +954,7 @@ export class SwarmMessageBus {
       const revokedSet = new Set(revoked);
       for (const m of this.state.messages) {
         for (const intent of m.deliveryIntents) {
-          if (intent.status === 'queued' && revokedSet.has(intent.recipientAgentId)) {
+          if (intent.status === 'queued' && (revokedSet.has(intent.recipientAgentId) || revokedSet.has(m.senderAgentId))) {
             intent.status = 'revoked_blocked';
           }
         }
@@ -908,6 +970,7 @@ export class SwarmMessageBus {
     writers: string[];
     readers: string[];
   }): SwarmBusChannel {
+    this.refresh();
     const channelId = assertSafeId(input.channelId, 'channelId');
     if (this.state.channels[channelId]) {
       throw new SwarmMessageBusError(
@@ -940,32 +1003,58 @@ export class SwarmMessageBus {
     channelId: string,
     next: { writers?: string[]; readers?: string[] },
   ): SwarmBusChannel {
+    this.refresh();
     const ch = this.state.channels[channelId];
     if (!ch) {
       throw new SwarmMessageBusError('CHANNEL_NOT_FOUND', `Channel "${channelId}" not found.`, 404);
     }
-    if (next.writers) {
-      ch.writers = [...new Set(next.writers.map((w) => assertSafeId(w, 'writer')))];
-    }
-    if (next.readers) {
-      const nextReaders = [...new Set(next.readers.map((r) => assertSafeId(r, 'reader')))];
-      const nextReaderSet = new Set(nextReaders);
-      // Mark previously queued deliveries to removed readers as revoked_blocked.
-      for (const m of this.state.messages) {
-        if (m.channelId !== channelId) continue;
-        for (const intent of m.deliveryIntents) {
-          if (intent.status === 'queued' && !nextReaderSet.has(intent.recipientAgentId)) {
-            intent.status = 'revoked_blocked';
-          }
-        }
-      }
-      ch.readers = nextReaders;
-    }
+    const writers = [...new Set((next.writers ?? ch.writers).map(w => assertSafeId(w, 'writer')))];
+    const readers = [...new Set((next.readers ?? ch.readers).map(r => assertSafeId(r, 'reader')))];
+    this.applyChannelAcl(ch, writers, readers);
     this.persistState();
     return { ...ch, writers: [...ch.writers], readers: [...ch.readers] };
   }
 
+  private applyChannelAcl(ch: SwarmBusChannel, writers: string[], readers: string[]): void {
+    ch.writers = writers;
+    ch.readers = readers;
+    for (const m of this.state.messages) {
+      if (m.channelId !== ch.channelId) continue;
+      for (const intent of m.deliveryIntents) {
+        if (intent.status === 'queued' && (!writers.includes(m.senderAgentId) || !readers.includes(intent.recipientAgentId))) {
+          intent.status = 'revoked_blocked';
+        }
+      }
+    }
+  }
+
+  /** Commit a topology's restrictions in one ledger write after validating the entire proposed set. */
+  public restrictPolicy(changes: Pick<SwarmBusChannel, 'channelId' | 'kind' | 'writers' | 'readers'>[], cap?: number): void {
+    this.refresh();
+    const ceiling = cap ?? this.state.budgets.maxMeteredCostMicroUsd;
+    const stats = this.computeReservationStats();
+    if (!Number.isSafeInteger(ceiling) || ceiling > this.state.budgets.maxMeteredCostMicroUsd ||
+        ceiling < this.state.spentCostMicroUsd + stats.inFlightCost + stats.fencedCost) {
+      throw new SwarmMessageBusError('COST_BUDGET_EXCEEDED', 'New ceiling must cover existing commitments without increasing authority.', 409);
+    }
+    const seen = new Set<string>();
+    const staged = changes.map(next => {
+      const channel = this.state.channels[assertSafeId(next.channelId, 'channelId')];
+      if (!channel || seen.has(next.channelId) || channel.kind !== next.kind ||
+          !Array.isArray(next.writers) || !Array.isArray(next.readers) ||
+          next.writers.some(id => !channel.writers.includes(id)) || next.readers.some(id => !channel.readers.includes(id))) {
+        throw new SwarmMessageBusError('CHANNEL_FORBIDDEN', 'Policy cannot widen or replace a channel.', 403);
+      }
+      seen.add(next.channelId);
+      return { channel, writers: [...new Set(next.writers)], readers: [...new Set(next.readers)] };
+    });
+    for (const c of staged) this.applyChannelAcl(c.channel, c.writers, c.readers);
+    this.state.budgets.maxMeteredCostMicroUsd = ceiling;
+    this.persistState();
+  }
+
   public revokeRecipientFromChannel(channelId: string, recipientAgentId: string): SwarmBusChannel {
+    this.refresh();
     const ch = this.state.channels[channelId];
     if (!ch) {
       throw new SwarmMessageBusError('CHANNEL_NOT_FOUND', `Channel "${channelId}" not found.`, 404);
@@ -982,11 +1071,17 @@ export class SwarmMessageBus {
    * BEFORE returning.
    */
   public sendMessage(input: SwarmBusSendInput): SwarmBusSendResult {
+    this.refresh();
     const messageId = assertSafeId(input.messageId, 'messageId');
     const senderAgentId = assertSafeId(input.senderAgentId, 'senderAgentId');
     const channelId = assertSafeId(input.channelId, 'channelId');
     if (typeof input.content !== 'string' || input.content.length === 0) {
       throw new SwarmMessageBusError('BUS_INVALID_INPUT', 'Message content must be a non-empty string.', 400);
+    }
+    if (input.metadata !== undefined && (!input.metadata || typeof input.metadata !== 'object' ||
+        Array.isArray(input.metadata) || Object.values(input.metadata).some(v =>
+          typeof v !== 'string' && typeof v !== 'boolean' && !Number.isFinite(v)))) {
+      throw new SwarmMessageBusError('BUS_INVALID_INPUT', 'Metadata must contain scalar values.', 400);
     }
     const costMicroUsd = input.costMicroUsd ?? 0;
     if (!Number.isInteger(costMicroUsd) || costMicroUsd < 0) {
@@ -1054,14 +1149,20 @@ export class SwarmMessageBus {
     const existing = this.state.messages.find((m) => m.messageId === messageId);
     if (existing) {
       if (existing.senderAgentId === senderAgentId && existing.payloadDigest === payloadDigest) {
-        const agentUsage = this.state.agentUsage[senderAgentId] ?? { messagesSent: 0, bytesSent: 0, costMicroUsd: 0 };
+        // Return the commit-time acknowledgement, even after a delivery or later messages.
+        // Its original queued intents are a receipt only. Never re-enqueue the message.
+        const message = structuredClone(existing);
+        message.deliveryIntents = message.recipientAgentIds.map(recipientAgentId => ({
+          recipientAgentId, status: 'queued', committedAt: message.createdAt,
+        }));
+        const sent = this.state.messages.slice(0, message.seq).filter(m => m.senderAgentId === senderAgentId).length;
         return {
           ok: true,
           deduplicated: true,
-          message: structuredClone(existing),
-          logRootHash: this.getLogRootHash(),
-          remainingAgentMessages: Math.max(0, this.state.budgets.maxMessagesPerAgent - agentUsage.messagesSent),
-          remainingRunMessages: Math.max(0, this.state.budgets.maxRunMessages - this.state.runMessages),
+          message,
+          logRootHash: message.entryHash,
+          remainingAgentMessages: this.state.budgets.maxMessagesPerAgent - sent,
+          remainingRunMessages: this.state.budgets.maxRunMessages - message.seq,
         };
       }
       const reason = `messageId "${messageId}" already committed with conflicting content or sender.`;
@@ -1072,8 +1173,8 @@ export class SwarmMessageBus {
     // 5. Enforce all budget dimensions strictly BEFORE committing
     const b = this.state.budgets;
     const elapsedMs = this.nowMs() - this.state.runStartedAtMs;
-    if (elapsedMs > b.maxWallTimeMs) {
-      const reason = `Run wall-time limit exceeded (${elapsedMs}ms > ${b.maxWallTimeMs}ms).`;
+    if (elapsedMs >= b.maxWallTimeMs) {
+      const reason = `Run wall-time limit exceeded (${elapsedMs}ms >= ${b.maxWallTimeMs}ms).`;
       this.recordRefusal(senderAgentId, 'WALL_TIME_EXCEEDED', 429, reason, channelId, messageId);
       throw new SwarmMessageBusError('WALL_TIME_EXCEEDED', reason, 429);
     }
@@ -1087,7 +1188,8 @@ export class SwarmMessageBus {
       this.recordRefusal(senderAgentId, 'FAN_OUT_LIMIT_EXCEEDED', 429, reason, channelId, messageId);
       throw new SwarmMessageBusError('FAN_OUT_LIMIT_EXCEEDED', reason, 429);
     }
-    const byteLength = Buffer.byteLength(input.content, 'utf8');
+    const byteLength = Buffer.byteLength(input.content, 'utf8') +
+      (input.metadata ? Buffer.byteLength(canonicalDecisionJson(input.metadata), 'utf8') : 0);
     if (byteLength > b.maxBytesPerMessage) {
       const reason = `Message size ${byteLength}B exceeds maxBytesPerMessage (${b.maxBytesPerMessage}B).`;
       this.recordRefusal(senderAgentId, 'MESSAGE_SIZE_EXCEEDED', 429, reason, channelId, messageId);
@@ -1149,7 +1251,7 @@ export class SwarmMessageBus {
       roundNumber: input.roundNumber,
       content: input.content,
       byteLength,
-      metadata: input.metadata ? { ...input.metadata } : undefined,
+      ...(input.metadata ? { metadata: { ...input.metadata } } : {}),
       costMicroUsd,
       payloadDigest,
       prevHash,
@@ -1167,12 +1269,8 @@ export class SwarmMessageBus {
       })),
     };
 
-    // Snapshot previous usage in case disk persistence faults (ENOSPC rollback!)
     const prevUsage = { ...usage };
     const prevRunMessages = this.state.runMessages;
-    const prevRunBytes = this.state.runBytes;
-    const prevSpent = this.state.spentCostMicroUsd;
-
     this.state.agentUsage[senderAgentId] = {
       messagesSent: usage.messagesSent + 1,
       bytesSent: usage.bytesSent + byteLength,
@@ -1183,17 +1281,7 @@ export class SwarmMessageBus {
     this.state.spentCostMicroUsd += costMicroUsd;
     this.state.messages.push(record);
 
-    try {
-      this.persistState();
-    } catch (err) {
-      // Roll back in-memory mutations if durable commit fails!
-      this.state.messages.pop();
-      this.state.agentUsage[senderAgentId] = prevUsage;
-      this.state.runMessages = prevRunMessages;
-      this.state.runBytes = prevRunBytes;
-      this.state.spentCostMicroUsd = prevSpent;
-      throw err;
-    }
+    this.persistState();
 
     if (this.faultHooks?.afterCommitBeforeAck) {
       this.faultHooks.afterCommitBeforeAck(structuredClone(record));
@@ -1227,6 +1315,7 @@ export class SwarmMessageBus {
     recipientAgentId: string,
     opts?: { channelId?: string; markDelivered?: boolean },
   ): SwarmBusMessageRecord[] {
+    this.refresh();
     const recId = assertSafeId(recipientAgentId, 'recipientAgentId');
     const principal = this.state.principals[recId];
     if (!principal || !principal.active) {
@@ -1255,7 +1344,8 @@ export class SwarmMessageBus {
     for (const m of this.state.messages) {
       if (opts?.channelId && m.channelId !== opts.channelId) continue;
       const ch = this.state.channels[m.channelId];
-      const hasLiveChannelAccess = Boolean(ch && ch.readers.includes(recId));
+      const hasLiveChannelAccess = Boolean(ch?.readers.includes(recId) && ch.writers.includes(m.senderAgentId) &&
+        this.state.principals[m.senderAgentId]?.active);
       const intent = m.deliveryIntents.find((di) => di.recipientAgentId === recId);
       if (!intent || intent.status !== 'queued') continue;
       if (!hasLiveChannelAccess) {
@@ -1285,6 +1375,7 @@ export class SwarmMessageBus {
     readerAgentId: string,
     opts?: { channelId?: string; afterSeq?: number },
   ): SwarmBusMessageRecord[] {
+    this.refresh();
     const readerId = assertSafeId(readerAgentId, 'readerAgentId');
     const principal = this.state.principals[readerId];
     if (!principal || !principal.active) {
@@ -1310,7 +1401,8 @@ export class SwarmMessageBus {
       if (m.seq <= afterSeq) continue;
       if (opts?.channelId && m.channelId !== opts.channelId) continue;
       const ch = this.state.channels[m.channelId];
-      if (!ch || !ch.readers.includes(readerId)) continue;
+      if (!ch?.readers.includes(readerId) || !ch.writers.includes(m.senderAgentId) ||
+          !this.state.principals[m.senderAgentId]?.active) continue;
       if (m.channelKind === 'dm' && m.senderAgentId !== readerId && !m.recipientAgentIds.includes(readerId)) {
         continue;
       }
@@ -1330,6 +1422,7 @@ export class SwarmMessageBus {
     estimatedCostMicroUsd: number;
     description: string;
   }): SwarmBusInferenceReservation {
+    this.refresh();
     const callId = assertSafeId(input.callId, 'callId');
     const agentId = assertSafeId(input.agentId, 'agentId');
     if (!Number.isInteger(input.estimatedCostMicroUsd) || input.estimatedCostMicroUsd < 0) {
@@ -1351,6 +1444,11 @@ export class SwarmMessageBus {
         );
       }
       if (existingByCall.status === 'in_flight') {
+        if (existingByCall.agentId !== agentId || existingByCall.roundNumber !== input.roundNumber ||
+            existingByCall.estimatedCostMicroUsd !== input.estimatedCostMicroUsd ||
+            existingByCall.description !== String(input.description || 'metered_inference').slice(0, 200)) {
+          throw new SwarmMessageBusError('BUS_INVALID_INPUT', 'Call ID is bound to another reservation.', 409);
+        }
         return { ...existingByCall };
       }
       throw new SwarmMessageBusError(
@@ -1362,8 +1460,8 @@ export class SwarmMessageBus {
 
     const b = this.state.budgets;
     const elapsedMs = this.nowMs() - this.state.runStartedAtMs;
-    if (elapsedMs > b.maxWallTimeMs) {
-      throw new SwarmMessageBusError('WALL_TIME_EXCEEDED', `Wall-time cap exceeded (${elapsedMs}ms > ${b.maxWallTimeMs}ms).`, 429);
+    if (elapsedMs >= b.maxWallTimeMs) {
+      throw new SwarmMessageBusError('WALL_TIME_EXCEEDED', `Wall-time cap exceeded (${elapsedMs}ms >= ${b.maxWallTimeMs}ms).`, 429);
     }
     if (!Number.isInteger(input.roundNumber) || input.roundNumber < 1 || input.roundNumber > b.maxRounds) {
       throw new SwarmMessageBusError('ROUND_LIMIT_EXCEEDED', `Round ${input.roundNumber} exceeds maxRounds (${b.maxRounds}).`, 429);
@@ -1414,12 +1512,7 @@ export class SwarmMessageBus {
       updatedAt: nowIso,
     };
     this.state.reservations[reservationId] = reservation;
-    try {
-      this.persistState();
-    } catch (err) {
-      delete this.state.reservations[reservationId];
-      throw err;
-    }
+    this.persistState();
     return { ...reservation };
   }
 
@@ -1427,6 +1520,7 @@ export class SwarmMessageBus {
     reservationId: string;
     actualCostMicroUsd: number;
   }): SwarmBusInferenceReservation {
+    this.refresh();
     const res = this.state.reservations[input.reservationId];
     if (!res) {
       throw new SwarmMessageBusError('RESERVATION_NOT_FOUND', `Reservation "${input.reservationId}" not found.`, 404);
@@ -1462,6 +1556,7 @@ export class SwarmMessageBus {
   }
 
   public abortMeteredInferenceCall(input: { reservationId: string; reason?: string }): SwarmBusInferenceReservation {
+    this.refresh();
     const res = this.state.reservations[input.reservationId];
     if (!res) {
       throw new SwarmMessageBusError('RESERVATION_NOT_FOUND', `Reservation "${input.reservationId}" not found.`, 404);
@@ -1495,6 +1590,7 @@ export class SwarmMessageBus {
     operatorId: string;
     note: string;
   }): SwarmBusInferenceReservation {
+    this.refresh();
     const operatorId = assertSafeId(input.operatorId, 'operatorId');
     const res = this.state.reservations[input.reservationId];
     if (!res) {
@@ -1531,20 +1627,24 @@ export class SwarmMessageBus {
   }
 
   public verifyLogIntegrity(): { ok: true; logRootHash: string; messageCount: number } | { ok: false; reason: string } {
+    this.refresh();
     const res = this.verifyStateIntegrity(this.state, this.getLogRootHash());
     if (!res.ok) return res;
     return { ok: true, logRootHash: res.logRootHash, messageCount: this.state.messages.length };
   }
 
   public getAllMessagesAuditOnly(): SwarmBusMessageRecord[] {
+    this.refresh();
     return structuredClone(this.state.messages);
   }
 
   public getRefusalLog(): SwarmBusRefusalRecord[] {
+    this.refresh();
     return structuredClone(this.state.refusalLog);
   }
 
   public getSnapshot(): SwarmBusSnapshot {
+    this.refresh();
     const stats = this.computeReservationStats();
     const queues = this.computePendingQueueDepths();
     return {
@@ -1560,6 +1660,10 @@ export class SwarmMessageBus {
       activeInferenceSlots: stats.activeSlots,
       fencedInferenceSlots: stats.fencedSlots,
       pendingTotalQueueDepth: queues.total,
+      recentFlow: this.state.messages.slice(-6).map(m => ({
+        seq: m.seq, roundNumber: m.roundNumber, senderAgentId: m.senderAgentId,
+        channelId: m.channelId, recipientCount: m.recipientAgentIds.length,
+      })),
       refusalCount: this.state.refusalLog.length,
       hasUncertainReservations: stats.fencedSlots > 0,
       principals: Object.values(this.state.principals).map((p) => ({ ...p })),

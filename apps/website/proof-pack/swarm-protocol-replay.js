@@ -15,7 +15,7 @@
     seed: 'agent-os-p59-protocols-v1',
     executionMode: 'scripted_offline_fixture',
     evidenceRevision: 'ev-arch-2027-01-rev3',
-    identicalInputsDigest: 'f8d24b91e6a03c57b4e19d20a6f8c3e14b7d92a0c5e8f134b6d2a9e0c7f51832',
+    identicalInputsDigest: 'e5e9a05c1d5ad12bcfc817e26a8028116bf92026507aa70a6f0794c8579b809d',
     question:
       'Should the payment verification worker migrate from single-region polling to regional outbox consumers with strict idempotency keys before Q2 release?',
     scenarios: [
@@ -32,7 +32,7 @@
         dissent: 'spec-latency voted defer_until_q3_audit — Prefer extra Q3 load soak despite 62ms p99 gain.',
         guard: '403 RECIPIENT_FORBIDDEN (spec-idempotency): Blocked unauthorized direct post to dm-lead-mgr outside specialist ACL.',
         messages: 5,
-        refused: 1,
+        refused: 0,
         nodes: [
           { id: 'lead-arch', label: 'Lead Arch', x: 180, y: 28, tone: 'lead' },
           { id: 'mgr-reliability', label: 'Mgr Reliability', x: 180, y: 92, tone: 'peer' },
@@ -47,7 +47,7 @@
         budgets: [
           { id: 'lead-arch', sent: 1, cap: 4, warn: false, note: '' },
           { id: 'mgr-reliability', sent: 2, cap: 4, warn: false, note: '' },
-          { id: 'spec-idempotency', sent: 1, cap: 4, warn: true, note: '403 RECIPIENT_FORBIDDEN' },
+          { id: 'spec-idempotency', sent: 1, cap: 4, warn: false, note: '' },
           { id: 'spec-latency', sent: 1, cap: 4, warn: false, note: '' },
         ],
         tally: [
@@ -107,7 +107,7 @@
         dissent: 'advocate-con voted defer_until_q3_audit — Retain Q3 soak audit before multi-region expansion.',
         guard: '403 FORGED_VOTE_REJECTED & 403 JUDGE_CONFLICT_FORBIDDEN fail closed against authoritative keyring.',
         messages: 5,
-        refused: 2,
+        refused: 0,
         nodes: [
           { id: 'advocate-pro', label: 'Advocate PRO', x: 75, y: 45, tone: 'pro' },
           { id: 'advocate-con', label: 'Advocate CON', x: 285, y: 45, tone: 'con' },
@@ -120,10 +120,10 @@
           { from: 'verifier-peer', to: 'independent-judge', label: 'Audit DM 2', blocked: false },
         ],
         budgets: [
-          { id: 'advocate-pro', sent: 2, cap: 4, warn: true, note: '403 SELF_VOTE_FORBIDDEN' },
+          { id: 'advocate-pro', sent: 2, cap: 4, warn: false, note: '' },
           { id: 'advocate-con', sent: 1, cap: 4, warn: false, note: '' },
           { id: 'verifier-peer', sent: 1, cap: 4, warn: false, note: '' },
-          { id: 'independent-judge', sent: 1, cap: 4, warn: true, note: '403 FORGED_VOTE_REJECTED' },
+          { id: 'independent-judge', sent: 1, cap: 4, warn: false, note: '' },
         ],
         tally: [
           { label: 'Adopt regional outbox + canary', count: 3 },
@@ -144,7 +144,7 @@
         dissent: 'worker-gamma voted keep_single_region_polling — Lower short-term operational complexity.',
         guard: '403 ALIAS_VOTE_FORBIDDEN rejected second vote from duplicate agent alias sharing principal-beta.',
         messages: 4,
-        refused: 1,
+        refused: 0,
         nodes: [
           { id: 'worker-alpha', label: 'Worker Alpha', x: 180, y: 36, tone: 'worker' },
           { id: 'worker-beta', label: 'Worker Beta', x: 75, y: 148, tone: 'worker' },
@@ -157,7 +157,7 @@
         ],
         budgets: [
           { id: 'worker-alpha', sent: 2, cap: 4, warn: false, note: '' },
-          { id: 'worker-beta', sent: 1, cap: 4, warn: true, note: '403 ALIAS_VOTE_FORBIDDEN' },
+          { id: 'worker-beta', sent: 1, cap: 4, warn: false, note: '' },
           { id: 'worker-gamma', sent: 1, cap: 4, warn: false, note: '' },
         ],
         tally: [
@@ -239,6 +239,16 @@
       btn.addEventListener('click', () => {
         activeProtocol = s.protocol;
         render();
+        document.getElementById(`spr-tab-${activeProtocol}`)?.focus({ preventScroll: true });
+      });
+      btn.addEventListener('keydown', ev => {
+        const i = DATASET.scenarios.indexOf(s);
+        const count = DATASET.scenarios.length;
+        const next = { ArrowLeft: (i + count - 1) % count, ArrowRight: (i + 1) % count,
+          Home: 0, End: count - 1 }[ev.key];
+        if (typeof next !== 'number') return;
+        ev.preventDefault();
+        document.getElementById(`spr-tab-${DATASET.scenarios[next].protocol}`)?.click();
       });
       tablist.appendChild(btn);
     }
@@ -338,7 +348,7 @@
     }
     col3.appendChild(tList);
     col3.appendChild(el('p', { class: 'spr-note-box', 'data-testid': 'spr-dissent' }, `Dissent: ${scenario.dissent}`));
-    col3.appendChild(el('p', { class: 'spr-note-box', 'data-testid': 'spr-guard' }, `Guard: ${scenario.guard}`));
+    col3.appendChild(el('p', { class: 'spr-note-box', 'data-testid': 'spr-guard' }, `Policy example · ${scenario.guard}`));
     grid.appendChild(col3);
 
     panel.appendChild(grid);
