@@ -12,6 +12,7 @@
  *   agent-os consult --render Bounded single-hop second-opinion consultation dry-run preview & cost cap
  *   agent-os github-action    Short-lived OIDC GitHub Action PR Steward (identity separate from write grants)
  *   agent-os doctor [--json]  Cross-platform prerequisite check + OS install recipes + local LLM discovery
+ *   agent-os serve-local [options]  Start governed loopback OpenAI-compatible Local Inference Compositor (127.0.0.1:11435)
  *   agent-os doctor --x402 <url>    Preflight a paid x402/x401 endpoint before spending
  *   agent-os panel [...args]        Start Agent OS Panel + local lobby
  *   agent-os lobby [...args]        Start standalone Lobby Server
@@ -264,6 +265,9 @@ switch (cmd) {
   case 'models':
     delegateTsx('agent-os/scripts/capability-packs-cli.ts', ['models', ...rest]);
     break;
+  case 'serve-local':
+    delegateTsx('agent-os/scripts/serve-local-cli.ts', rest);
+    break;
   case 'harness':
     delegateTsx('agent-os/scripts/harness-audit-cli.ts', rest);
     break;
@@ -320,6 +324,6 @@ switch (cmd) {
     delegateTsx('agent-os/scripts/migrate-cli.ts', rest);
     break;
   default:
-    console.log('Usage: agent-os <init|setup|status|consult|doctor|panel|lobby|relay|sandbox|wrap|scan|migrate|eval|facilitator|wallet|commerce|pay|forge|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|cbom|soc|demo-phase4|verify-receipt|verify-delivery|audit|marketplace|compliance> [options]');
+    console.log('Usage: agent-os <init|setup|status|consult|doctor|serve-local|panel|lobby|relay|sandbox|wrap|scan|migrate|eval|facilitator|wallet|commerce|pay|forge|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|cbom|soc|demo-phase4|verify-receipt|verify-delivery|audit|marketplace|compliance> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }

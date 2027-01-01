@@ -228,6 +228,7 @@
     "verify-phase59-swarm-protocols": "tsx agent-os/scripts/verify-phase59-swarm-protocols.ts",
     "verify-phase59-protocol-ui": "tsx agent-os/scripts/verify-phase59-protocol-ui.ts",
     "verify-phase59": "tsx agent-os/scripts/verify-phase59.ts",
+    "verify-phase60-serve-local": "tsx agent-os/scripts/verify-phase60-serve-local.ts",
     "verify-v6-review": "node --test agent-os/scripts/verify-v6-review.mjs",
     "benchmark-takeover": "tsx agent-os/scripts/benchmark-takeover.ts",
     "benchmark-workbench-ui": "tsx agent-os/scripts/benchmark-workbench-ui.ts",
