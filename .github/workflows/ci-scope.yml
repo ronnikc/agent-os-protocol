@@ -4,10 +4,18 @@ name: PR verification scope
 
 on:
   workflow_call:
+    inputs:
+      verified_sha:
+        description: Revision of the last successful deployment, to shorten the next one
+        type: string
+        default: ''
     outputs:
       docs_only:
         description: True only for a verified planning-only pull request
         value: ${{ jobs.scope.outputs.docs_only }}
+      content_only:
+        description: True only if nothing but the website, the relay or documents changed
+        value: ${{ jobs.scope.outputs.content_only }}
 
 permissions:
   contents: read
@@ -18,23 +26,31 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.changes.outputs.docs_only }}
+      # An older base revision does not know this path yet.
+      content_only: ${{ steps.changes.outputs.content_only || 'false' }}
     steps:
       - uses: actions/checkout@v7
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || inputs.verified_sha != ''
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Inspect the entire merge diff and check planning documents
+      - name: Inspect the entire diff and check planning documents
         id: changes
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        # Only the trusted base revision may opt a PR out of full verification.
-        # The PR introducing this check, like any workflow change, runs full CI.
+          VERIFIED_SHA: ${{ inputs.verified_sha }}
+        # Only the trusted base revision, or for a deployment the last verified one, may opt out
+        # of full verification. A change to this check, like any workflow change, runs full CI.
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
-             git show 'HEAD^1:scripts/ci/pr_scope.py' > "$RUNNER_TEMP/pr_scope.py" 2>/dev/null; then
+          trusted='HEAD^1'
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            trusted="$VERIFIED_SHA"
+            if [[ ! "$trusted" =~ ^[0-9a-f]{40}$ ]] || ! git fetch -q --depth 1 origin "$trusted"; then trusted=''; fi
+          fi
+          if [[ -n "$trusted" ]] &&
+             git show "$trusted:scripts/ci/pr_scope.py" > "$RUNNER_TEMP/pr_scope.py" 2>/dev/null; then
             python3 -I "$RUNNER_TEMP/pr_scope.py"
           else
-            echo 'docs_only=false' >> "$GITHUB_OUTPUT"
+            printf 'docs_only=false\ncontent_only=false\n' >> "$GITHUB_OUTPUT"
           fi
