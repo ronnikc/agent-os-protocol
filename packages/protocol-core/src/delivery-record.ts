@@ -20,6 +20,84 @@ import { redactSensitiveText } from './guardrails.js';
 import type { VerificationProvenance } from './project-orchestration.js';
 
 export const DELIVERY_RECORD_SCHEMA_VERSION = '1.0' as const;
+export const DELIVERY_RECORD_V1_1_SCHEMA_VERSION = '1.1' as const;
+export const DELIVERY_RECORD_V1_DOMAIN_PREFIX = 'agent-os-delivery-record-v1:' as const;
+export const DELIVERY_RECORD_V1_1_DOMAIN_PREFIX = 'agent-os-delivery-record-v1.1:' as const;
+export const DELIVERY_VOTE_V1_1_DOMAIN_PREFIX = 'agent-os-delivery-vote-v1.1:' as const;
+
+export type DeliveryV11ExtensionKey =
+  | 'actor_migrations'
+  | 'swarm_protocol_consensus'
+  | 'local_compositor_provenance';
+
+export interface DeliveryActorMigrationEntry {
+  migration_id: string;
+  actor_id: string;
+  checkpoint_generation: number;
+  checkpoint_sha256: string;
+  prev_checkpoint_sha256: string | null;
+  base_revision: string;
+  source_worker_id: string;
+  target_worker_id: string;
+  file_manifest_sha256: string;
+  restored_manifest_sha256: string;
+  cleanup_canary_scan_result: 'passed' | 'failed' | 'quarantined';
+  observed_at: string;
+  assertion_scope: 'producer_recorded_evidence';
+}
+
+export interface DeliverySwarmVoteEntry {
+  vote_id: string;
+  voter_principal_id: string;
+  option: string;
+  round_tuple_digest: string;
+  vote_digest: string;
+  voter_public_key_hex: string;
+  signature: string;
+}
+
+export interface DeliverySwarmConsensusProof {
+  protocol_kind: 'hierarchical' | 'peer_to_peer' | 'adversarial_debate' | 'self_organizing';
+  round_id: string;
+  round_tuple_digest: string;
+  message_log_root_digest: string;
+  send_budget_used: number;
+  send_budget_cap: number;
+  quorum_required: number;
+  vote_count: number;
+  outcome: 'decided' | 'tie' | 'no_quorum' | 'timeout' | 'dissent';
+  winning_option: string | null;
+  judge_principal_id: string | null;
+  votes: DeliverySwarmVoteEntry[];
+}
+
+export interface DeliveryLocalCompositorEngineEntry {
+  engine_id: string;
+  family: 'ollama' | 'lmstudio' | 'llamacpp' | 'vllm' | 'sglang' | 'mlx' | 'unsloth';
+  model_id: string;
+  verified_enrollment: boolean;
+}
+
+export interface DeliveryLocalCompositorHardwareTuple {
+  host_os: string;
+  arch: string;
+  device_label: string;
+  unified_memory_counted_once: true;
+  no_universal_chip_claim: true;
+  gpu_vram_telemetry: 'measured' | 'unavailable';
+}
+
+export interface DeliveryLocalCompositorProvenance {
+  gateway_mode: 'loopback_only' | 'lan_authenticated';
+  local_only_enforced: boolean;
+  engines: DeliveryLocalCompositorEngineEntry[];
+  tiered_routing_used: boolean;
+  draft_attempts: number;
+  target_verifier_rollbacks: number;
+  first_verified_token_ms: number | null;
+  draft_generation_ms: number | null;
+  hardware_tuple: DeliveryLocalCompositorHardwareTuple;
+}
 
 const DELIVERY_FORBIDDEN_KEY_RE =
   /(api[_-]?key|secret|password|passwd|private[_-]?key|access[_-]?token|refresh[_-]?token|bearer|vault|credential|signing[_-]?key|authorization|mnemonic|wallet[_-]?seed)/i;
@@ -190,10 +268,106 @@ function detectLeakedSecrets(value: unknown, path: string, errors: string[]): vo
   }
 }
 
+export interface ProjectDeliveryRecordV11 extends Omit<ProjectDeliveryRecord, 'schema_version' | 'agreement'> {
+  schema_version: typeof DELIVERY_RECORD_V1_1_SCHEMA_VERSION;
+  agreement: ProjectDeliveryRecord['agreement'] & {
+    required_v1_1_extensions?: DeliveryV11ExtensionKey[];
+  };
+  actor_migrations?: DeliveryActorMigrationEntry[];
+  swarm_protocol_consensus?: DeliverySwarmConsensusProof;
+  local_compositor_provenance?: DeliveryLocalCompositorProvenance;
+}
+
+export interface BuildDeliveryRecordV11Input extends Omit<BuildDeliveryRecordInput, 'agreement'> {
+  agreement: ProjectDeliveryRecordV11['agreement'];
+  actor_migrations?: DeliveryActorMigrationEntry[];
+  swarm_protocol_consensus?: DeliverySwarmConsensusProof;
+  local_compositor_provenance?: DeliveryLocalCompositorProvenance;
+}
+
+export type AnyProjectDeliveryRecord = ProjectDeliveryRecord | ProjectDeliveryRecordV11;
+
 export function computeDeliveryRecordDigest(recordWithoutDigest: Omit<ProjectDeliveryRecord, 'record_sha256'>): string {
   return createHash('sha256')
-    .update(`agent-os-delivery-record-v1:${stableCanonicalJson(recordWithoutDigest)}`, 'utf8')
+    .update(`${DELIVERY_RECORD_V1_DOMAIN_PREFIX}${stableCanonicalJson(recordWithoutDigest)}`, 'utf8')
     .digest('hex');
+}
+
+export function computeDeliveryRecordDigestV11(
+  recordWithoutDigest: Omit<ProjectDeliveryRecordV11, 'record_sha256'>,
+): string {
+  return createHash('sha256')
+    .update(`${DELIVERY_RECORD_V1_1_DOMAIN_PREFIX}${stableCanonicalJson(recordWithoutDigest)}`, 'utf8')
+    .digest('hex');
+}
+
+export function computeDeliveryVoteSigningInputV11(vote: {
+  vote_id: string;
+  voter_principal_id: string;
+  option: string;
+  round_tuple_digest: string;
+}): string {
+  return `${DELIVERY_VOTE_V1_1_DOMAIN_PREFIX}${stableCanonicalJson({
+    option: vote.option,
+    round_tuple_digest: vote.round_tuple_digest,
+    vote_id: vote.vote_id,
+    voter_principal_id: vote.voter_principal_id,
+  })}`;
+}
+
+export function computeDeliveryVoteDigestV11(vote: {
+  vote_id: string;
+  voter_principal_id: string;
+  option: string;
+  round_tuple_digest: string;
+}): string {
+  return createHash('sha256').update(computeDeliveryVoteSigningInputV11(vote), 'utf8').digest('hex');
+}
+
+/**
+ * Builds a canonical, secret-scrubbed, hash-bound Delivery Record v1.1 (`spec/v1.1/delivery-record-v1.1.md`).
+ */
+export function buildDeliveryRecordV11(input: BuildDeliveryRecordV11Input): ProjectDeliveryRecordV11 {
+  const defaultOpenItems: DeliveryOpenItem[] = [...(input.open_items ?? [])];
+  if (input.changes.pr_draft && !input.changes.merged_sha) {
+    if (!defaultOpenItems.some((item) => item.kind === 'merge_authority')) {
+      defaultOpenItems.push({
+        kind: 'merge_authority',
+        summary: 'Draft PR opened; human review and explicit repository merge authority remain required.',
+        required_authority: 'human_repo_maintainer',
+      });
+    }
+  }
+
+  const rawBody: Omit<ProjectDeliveryRecordV11, 'record_sha256'> = {
+    schema_version: DELIVERY_RECORD_V1_1_SCHEMA_VERSION,
+    delivery_record_id: input.delivery_record_id ?? `delrec_${randomUUID().replace(/-/g, '')}`,
+    created_at: input.created_at ?? new Date().toISOString(),
+    agreement: structuredClone(input.agreement),
+    actors: structuredClone(input.actors),
+    changes: structuredClone(input.changes),
+    checks: structuredClone(input.checks),
+    cost_breakdown: structuredClone(input.cost_breakdown),
+    open_items: defaultOpenItems,
+    linked_audit_bundle_sha256: input.linked_audit_bundle_sha256 ?? null,
+    linked_attestation_digest: input.linked_attestation_digest ?? null,
+  };
+  if (input.actor_migrations !== undefined) {
+    rawBody.actor_migrations = structuredClone(input.actor_migrations);
+  }
+  if (input.swarm_protocol_consensus !== undefined) {
+    rawBody.swarm_protocol_consensus = structuredClone(input.swarm_protocol_consensus);
+  }
+  if (input.local_compositor_provenance !== undefined) {
+    rawBody.local_compositor_provenance = structuredClone(input.local_compositor_provenance);
+  }
+
+  const scrubbedBody = scrubValue(rawBody);
+  const record_sha256 = computeDeliveryRecordDigestV11(scrubbedBody);
+  return {
+    ...scrubbedBody,
+    record_sha256,
+  };
 }
 
 /**

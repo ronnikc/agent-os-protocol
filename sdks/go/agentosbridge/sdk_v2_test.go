@@ -112,6 +112,71 @@ func TestDeliveryRecordV1CrossOrgVectors(t *testing.T) {
 	}
 }
 
+func TestDeliveryRecordV11CrossOrgVectors(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "spec", "conformance", "delivery-record-v1.1.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read delivery-record-v1.1.json: %v", err)
+	}
+	var doc struct {
+		SchemaVersion string `json:"schemaVersion"`
+		Vectors       []struct {
+			ID                       string          `json:"id"`
+			TrustedPublicKeys        []string        `json:"trustedPublicKeys"`
+			Now                      string          `json:"now"`
+			MaxCheckAgeSeconds       float64         `json:"maxCheckAgeSeconds"`
+			ReproducedArtifactSha256 string          `json:"reproducedArtifactSha256"`
+			Envelope                 json.RawMessage `json:"envelope"`
+			RawJSON                  string          `json:"rawJson"`
+			Expected                 struct {
+				OverallAcceptable   bool                 `json:"overall_acceptable"`
+				Verdicts            DeliveryFourVerdicts `json:"verdicts"`
+				RequiredReasonCodes []string             `json:"required_reason_codes"`
+			} `json:"expected"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal delivery-record-v1.1.json: %v", err)
+	}
+	if len(doc.Vectors) < 20 {
+		t.Fatalf("expected at least 20 v1.1 vectors, got %d", len(doc.Vectors))
+	}
+	for _, v := range doc.Vectors {
+		nowT, err := time.Parse(time.RFC3339, v.Now)
+		if err != nil {
+			t.Fatalf("%s: invalid now timestamp %s: %v", v.ID, v.Now, err)
+		}
+		input := v.Envelope
+		if v.RawJSON != "" {
+			input = []byte(v.RawJSON)
+		}
+		got := VerifyDeliveryRecordCrossOrgJSON(input, CrossOrgDeliveryVerifyOptions{
+			TrustedPublicKeys:        v.TrustedPublicKeys,
+			Now:                      nowT,
+			MaxCheckAgeSeconds:       v.MaxCheckAgeSeconds,
+			ReproducedArtifactSha256: v.ReproducedArtifactSha256,
+		})
+		if got.OverallAcceptable != v.Expected.OverallAcceptable {
+			t.Errorf("%s: overall_acceptable got %v, want %v (codes=%v)", v.ID, got.OverallAcceptable, v.Expected.OverallAcceptable, got.ReasonCodes)
+		}
+		if got.Verdicts != v.Expected.Verdicts {
+			t.Errorf("%s: verdicts got %+v, want %+v (codes=%v)", v.ID, got.Verdicts, v.Expected.Verdicts, got.ReasonCodes)
+		}
+		for _, wantCode := range v.Expected.RequiredReasonCodes {
+			found := false
+			for _, gotCode := range got.ReasonCodes {
+				if gotCode == wantCode {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("%s: missing required reason code %s (got %v)", v.ID, wantCode, got.ReasonCodes)
+			}
+		}
+	}
+}
+
 func TestFormalKernelV11TracesReplayGo(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "spec", "formal", "policy-kernel-v1.1-traces.json")
 	raw, err := os.ReadFile(path)

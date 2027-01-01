@@ -67,9 +67,13 @@ from .govern import (
 from .delivery_record import (
     DELIVERY_RECORD_ENVELOPE_DOMAIN_PREFIX,
     DELIVERY_RECORD_ENVELOPE_SCHEMA,
+    DELIVERY_RECORD_V1_1_ENVELOPE_DOMAIN_PREFIX,
+    DELIVERY_RECORD_V1_1_ENVELOPE_SCHEMA,
     compute_delivery_record_digest,
+    compute_delivery_record_digest_v1_1,
     normalize_ed25519_public_key_hex,
     verify_delivery_record_cross_org,
+    verify_delivery_record_cross_org_json,
 )
 from .sdk_v2 import (
     SDK_V2_HANDOFF_RESULT_SCHEMA,
@@ -88,6 +92,8 @@ __all__ = [
     "ConcordiumAccountVerifier",
     "DELIVERY_RECORD_ENVELOPE_DOMAIN_PREFIX",
     "DELIVERY_RECORD_ENVELOPE_SCHEMA",
+    "DELIVERY_RECORD_V1_1_ENVELOPE_DOMAIN_PREFIX",
+    "DELIVERY_RECORD_V1_1_ENVELOPE_SCHEMA",
     "GOVERN_MEDIATION_BOUNDARY",
     "GOVERN_POLICY_SCHEMA_VERSION",
     "GovernPolicyDecision",
@@ -102,6 +108,7 @@ __all__ = [
     "SdkV2HandoffDecision",
     "canonical_json",
     "compute_delivery_record_digest",
+    "compute_delivery_record_digest_v1_1",
     "compute_pq_artifact_signing_bytes",
     "compute_pq_public_key_sha256",
     "create_google_adk_plugin",
@@ -123,6 +130,7 @@ __all__ = [
     "verify_decision_receipt",
     "verify_delegation_chain",
     "verify_delivery_record_cross_org",
+    "verify_delivery_record_cross_org_json",
     "verify_ed25519_signature",
     "verify_execution_attestation_v12",
     "verify_pq_cosignature_envelope",
