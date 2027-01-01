@@ -2082,3 +2082,81 @@ pre,
   color: var(--wb-muted);
   overflow-wrap: anywhere;
 }
+
+/* Phase 61 / Sprint 61.0.2 — Live Full-Stack Fleet Convergence Strip */
+.p61-convergence-strip {
+  margin-top: 0.75rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--wb-border);
+  border-radius: 0.6rem;
+  background: rgba(15, 27, 46, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  container-type: inline-size;
+  min-inline-size: 0;
+}
+
+.p61-convergence-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.p61-convergence-title {
+  margin: 0;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.p61-convergence-badge {
+  display: inline-flex;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  border: 1px solid rgba(45, 212, 191, 0.38);
+  background: rgba(45, 212, 191, 0.12);
+  color: #2dd4bf;
+  overflow-wrap: anywhere;
+}
+
+.p61-convergence-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+}
+
+@container (min-width: 560px) {
+  .p61-convergence-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 960px) {
+  .p61-convergence-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.p61-convergence-card {
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--wb-border);
+  border-radius: 0.45rem;
+  background: rgba(8, 15, 29, 0.55);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.p61-convergence-card dt {
+  font-size: 0.68rem;
+  color: var(--wb-muted);
+}
+
+.p61-convergence-card dd {
+  margin: 0.2rem 0 0;
+  font-size: 0.76rem;
+  font-weight: 600;
+}

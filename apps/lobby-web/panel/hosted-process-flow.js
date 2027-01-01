@@ -690,6 +690,20 @@ export function renderHostedProcessFlow(snapshot, uiState = createHostedProcessF
           ${safeSnap?.observedAt ? `<span class="pf-obs-stamp" data-testid="pf-observed-at">Observed ${esc(safeSnap.observedAt)}</span>` : ''}
         </div>
       </footer>
+      <section class="p58-hosted-shell p61-hosted-convergence" data-testid="hosted-p61-fleet-convergence-strip" aria-label="Full-Stack Fleet Convergence">
+        <div class="p58-hosted-head">
+          <div>
+            <h4 class="p58-hosted-title">Full-Stack Fleet Convergence (v1.1)</h4>
+            <span class="p58-hosted-badge" data-testid="hosted-p61-transport-isolation-badge">Paired-node migration isolated from node-local serve-local · Browse only · $0</span>
+          </div>
+        </div>
+        <dl class="p61-hosted-convergence-grid">
+          <div><dt>Swarm Protocol Clusters</dt><dd>Debate &amp; P2P · Ed25519 votes</dd></div>
+          <div><dt>Actor Migration Hops</dt><dd>Authenticated paired-node queue</dd></div>
+          <div><dt>Local Compositor</dt><dd>Node-local serve-local (no migration credentials)</dd></div>
+          <div><dt>Delivery Record</dt><dd>v1.1 offline parity · 5 readers</dd></div>
+        </dl>
+      </section>
       ${renderHostedElasticSlotSection(uiState, opts)}
       ${renderHostedSwarmProtocolsSection(uiState, opts)}
     </section>

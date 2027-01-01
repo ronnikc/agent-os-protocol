@@ -152,6 +152,11 @@ jobs:
         env:
           AGENT_OS_TEST_POSTGRES_URL: postgres://agentos:agentos_ci_password@127.0.0.1:5432/agentos_governance
           AGENT_OS_REQUIRE_LIVE_POSTGRES: '1'
+      - name: Verify live PostgreSQL 16+ multi-tenant worker-slot fairness & SQLite WAL v3/v4->v5 migration
+        run: npm run verify-phase61-fairness-and-migration
+        env:
+          AGENT_OS_TEST_POSTGRES_URL: postgres://agentos:agentos_ci_password@127.0.0.1:5432/agentos_governance
+          AGENT_OS_REQUIRE_LIVE_POSTGRES: '1'
 
   # One result for all paths. It fails if the scope was not decided or a job of the chosen path
   # did not succeed, so that a skipped job can never count as verified.

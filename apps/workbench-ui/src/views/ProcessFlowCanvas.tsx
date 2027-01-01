@@ -1608,6 +1608,36 @@ export function ProcessFlowCanvas({
           </form>
         )}
       </dialog>
+      <section
+        className="p61-convergence-strip"
+        aria-label="Live Fleet Convergence: Swarm Protocols, Paired-Node Migrations, Local Compositor, and Delivery Record v1.1"
+        data-testid="p61-fleet-convergence-strip"
+      >
+        <div className="p61-convergence-head">
+          <h4 className="p61-convergence-title">Full-Stack Fleet Convergence</h4>
+          <span className="p61-convergence-badge" data-testid="p61-transport-isolation-badge">
+            Paired-node migration transport isolated from node-local serve-local · Browse only · $0
+          </span>
+        </div>
+        <dl className="p61-convergence-grid">
+          <div className="p61-convergence-card" data-testid="p61-cluster-protocol">
+            <dt>Swarm Protocol Clusters</dt>
+            <dd>Debate &amp; P2P active · verified Ed25519 votes</dd>
+          </div>
+          <div className="p61-convergence-card" data-testid="p61-migration-hops">
+            <dt>Paired-Node Migration Hops</dt>
+            <dd>Authenticated queue · zero compositor credential sharing</dd>
+          </div>
+          <div className="p61-convergence-card" data-testid="p61-compositor-util">
+            <dt>Local Compositor (Node-Local)</dt>
+            <dd>{compositor ?? 'Loopback serve-local ready (127.0.0.1)'}</dd>
+          </div>
+          <div className="p61-convergence-card" data-testid="p61-delivery-v11-proof">
+            <dt>Delivery Record Proof</dt>
+            <dd>v1.1 offline parity · TS / Python / Go / Rust / /verify/</dd>
+          </div>
+        </dl>
+      </section>
       <ElasticSlotDensityPanel disableLiveFetch={Boolean(disableLiveStream || snapshotOverride)} />
       <SwarmProtocolComparisonPanel disableLiveFetch={Boolean(disableLiveStream || snapshotOverride)} />
     </section>

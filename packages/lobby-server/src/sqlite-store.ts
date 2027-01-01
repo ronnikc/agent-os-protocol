@@ -164,15 +164,25 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
         detected_at TEXT NOT NULL
       );
     `);
-    this.migrateToSchemaV3();
-    const epoch = this.db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('session_epoch');
-    this.sessionEpoch = epoch ? Number(epoch.json) : 1;
-    if (!Number.isSafeInteger(this.sessionEpoch) || this.sessionEpoch < 1) throw Error('Invalid session epoch.');
-    this.loadFromSqlite();
-    if (this.sessionEpoch > 1 && ![...this.restoreReconciliationStates.values()].some(
-        (state) => state.execution_epoch === this.sessionEpoch && typeof state.reconciliation_required === 'boolean' &&
-        Array.isArray(state.unresolved_items) && state.reconciliation_required === state.unresolved_items.some(item => !item.resolvedAt))) {
-      throw Error('Missing or inconsistent restore reconciliation state.');
+    try {
+      this.migrateToSchemaV3();
+      const epoch = this.db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('session_epoch');
+      this.sessionEpoch = epoch ? Number(epoch.json) : 1;
+      if (!Number.isSafeInteger(this.sessionEpoch) || this.sessionEpoch < 1) throw Error('Invalid session epoch.');
+      this.loadFromSqlite();
+      if (this.sessionEpoch > 1 && ![...this.restoreReconciliationStates.values()].some(
+          (state) => state.execution_epoch === this.sessionEpoch && typeof state.reconciliation_required === 'boolean' &&
+          Array.isArray(state.unresolved_items) && state.reconciliation_required === state.unresolved_items.some(item => !item.resolvedAt))) {
+        throw Error('Missing or inconsistent restore reconciliation state.');
+      }
+    } catch (err) {
+      try {
+        this.closed = true;
+        this.db.close();
+      } catch {
+        // ignore close failure on constructor abort
+      }
+      throw err;
     }
   }
 
@@ -203,7 +213,20 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
    */
   private migrateToSchemaV3(): void {
     const currentVer = this.getStoredSchemaVersion();
-    if (currentVer > 4) throw new Error('Unsupported future hosted database schema.');
+    if (currentVer > 5) throw new Error('Unsupported future hosted database schema.');
+    if (currentVer === 5) {
+      const existingTables = new Set(
+        this.db
+          .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+          .all()
+          .map((r) => String(r.name)),
+      );
+      for (const reqTable of ['agent_os_fleet_pools', 'agent_os_fleet_tenants', 'agent_os_fleet_slot_leases', 'fleet_paused_actors']) {
+        if (!existingTables.has(reqTable)) {
+          throw new Error(`Inconsistent v5 hosted database schema: missing required table "${reqTable}".`);
+        }
+      }
+    }
     const hasExistingState = Boolean(
       this.db.prepare('SELECT 1 AS ok FROM kv_snapshots WHERE key = ? LIMIT 1').get('state') ||
       this.db.prepare('SELECT 1 AS ok FROM messages LIMIT 1').get() ||

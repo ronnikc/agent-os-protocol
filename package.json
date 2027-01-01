@@ -232,6 +232,8 @@
     "verify-phase60-tiered-router": "tsx agent-os/scripts/verify-phase60-tiered-router.ts",
     "verify-phase60-compositor-ui": "tsx agent-os/scripts/verify-phase60-compositor-ui.ts",
     "verify-phase60": "tsx agent-os/scripts/verify-phase60.ts",
+    "verify-phase61-delivery-v1-1": "tsx agent-os/scripts/verify-phase61-delivery-v1-1.ts",
+    "verify-phase61-fairness-and-migration": "tsx agent-os/scripts/verify-phase61-fairness-and-migration.ts",
     "verify-v6-review": "node --test agent-os/scripts/verify-v6-review.mjs",
     "benchmark-takeover": "tsx agent-os/scripts/benchmark-takeover.ts",
     "benchmark-workbench-ui": "tsx agent-os/scripts/benchmark-workbench-ui.ts",
