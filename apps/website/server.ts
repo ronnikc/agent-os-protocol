@@ -164,6 +164,7 @@ const server = createServer((req, res) => {
     urlPath === '/proof-pack' ||
     urlPath === '/wallet' ||
     urlPath === '/concordium-agent-wallet' ||
+    urlPath === '/agent-os-wallet' ||
     urlPath === '/verify'
   ) {
     const qIdx = (req.url ?? '').indexOf('?');

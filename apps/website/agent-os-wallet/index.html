@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Agent OS Wallet: CCD and USDC for you and your AI agents</title>
+  <meta name="description" content="A Chrome wallet for you and your AI agents. CCD on Concordium, USDC on Base, XDC Network, Solana and NEAR. Each agent has its own account and limits, and your keys stay with you.">
+  <link rel="canonical" href="https://agent-os-protocol.com/agent-os-wallet/">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://agent-os-protocol.com/agent-os-wallet/">
+  <meta property="og:title" content="Agent OS Wallet: CCD and USDC for you and your AI agents">
+  <meta property="og:description" content="A Chrome wallet for you and your AI agents. CCD on Concordium, USDC on Base, XDC Network, Solana and NEAR. Each agent has its own account and limits, and your keys stay with you.">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-agent-os-wallet.png">
+  <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-agent-os-wallet.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Agent OS Wallet. One wallet for you and your AI agents.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
+  <meta name="twitter:title" content="Agent OS Wallet: CCD and USDC for you and your AI agents">
+  <meta name="twitter:description" content="A Chrome wallet for you and your AI agents. CCD on Concordium, USDC on Base, XDC Network, Solana and NEAR. Each agent has its own account and limits, and your keys stay with you.">
+  <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-agent-os-wallet.png">
+  <meta name="twitter:image:alt" content="Agent OS Wallet. One wallet for you and your AI agents.">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Agent OS Wallet: CCD and USDC for you and your AI agents",
+    "url": "https://agent-os-protocol.com/agent-os-wallet/",
+    "description": "A Chrome wallet for you and your AI agents. CCD on Concordium, USDC on Base, XDC Network, Solana and NEAR. Each agent has its own account and limits, and your keys stay with you.",
+    "image": "https://agent-os-protocol.com/images/og-agent-os-wallet.png"
+  }
+  </script>
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/site-shell.css?v=8.0.2">
+  <link rel="stylesheet" href="/concordium-agent-wallet/page.css">
+</head>
+<body>
+  <a class="p38-skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="p41-site-header">
+    <div class="p41-header-inner">
+      <a class="p41-brand" href="/">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+          <defs>
+            <linearGradient id="p41-g1" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+            <linearGradient id="p41-g2" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+            <linearGradient id="p41-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+            <linearGradient id="p41-g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+          </defs>
+          <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#p41-g4)"/>
+          <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#p41-g1)"/>
+          <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#p41-g2)"/>
+          <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#p41-g3)"/>
+          <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#p41-g2)"/>
+          <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#p41-g1)"/>
+          <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+        </svg>
+        <span class="p41-brand-text">Agent OS Protocol</span>
+      </a>
+      <nav class="p41-nav" aria-label="Primary navigation">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a>
+        <a href="/launch/">Create</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/resources/">Resources</a>
+        <a href="/news/">News</a>
+      </nav>
+      <div class="p41-header-actions">
+        <a class="p41-github-link" href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub <span class="sr-only">(opens in a new tab)</span></a>
+        <a class="p41-download-link" href="/download/">Download</a>
+        <button id="p41-site-menu-btn" type="button" class="p41-menu-btn" aria-haspopup="dialog" aria-controls="p41-site-menu-dialog" aria-expanded="false">Site menu</button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="p41-site-menu-dialog" class="p41-menu-dialog" aria-labelledby="p41-menu-title">
+    <div class="p41-menu-dialog-inner">
+      <div class="p41-menu-head">
+        <h2 id="p41-menu-title">Site menu</h2>
+        <button type="button" class="p41-menu-close" data-p41-menu-close>Close</button>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Primary destinations</p>
+        <ul class="p41-menu-list">
+          <li><a href="/">Home</a></li>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/catalog/">Catalog</a></li>
+          <li><a href="/quickstart/">Quickstart</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
+          <li><a href="/launch/">Create</a></li>
+          <li><a href="/services/">Services</a></li>
+          <li><a href="/marketplace/">Marketplace</a></li>
+          <li><a href="/resources/">Resources</a></li>
+          <li><a href="/download/">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Trust, Wallet &amp; News</p>
+        <ul class="p41-menu-list">
+          <li><a href="/trust/">Trust &amp; Evidence</a></li>
+          <li><a href="/verify/">Offline Verifier</a></li>
+          <li><a href="/wallet/">Agent Wallet</a></li>
+          <li><a href="/news/">Release News</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer">Guest Panel</a></li>
+          <li><a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <main id="main-content" class="p41-page">
+    <nav class="p41-breadcrumbs" aria-label="Breadcrumb"><a href="/">Home</a><span aria-hidden="true">/</span><span aria-current="page">Agent OS Wallet</span></nav>
+
+    <section class="caw-hero" aria-labelledby="aosw-title">
+      <div class="p41-page-hero caw-hero-copy">
+        <div class="p41-meta-row"><span class="p41-tag amber">Test build</span><span class="p41-tag">Testnet and Mainnet</span><span class="p41-tag">Five networks</span></div>
+        <h1 id="aosw-title" class="p38-h1">One wallet for you and your AI agents.</h1>
+        <p>Hold CCD on Concordium and USDC on Base, XDC Network, Solana and NEAR. Give each agent its own account and its own limits. It asks to pay, and you approve, or the wallet pays within your limits. Your keys never leave the browser.</p>
+        <div class="p41-cta-row"><a class="p41-btn-primary" href="#download">Get the wallet</a><a class="p41-btn-secondary" href="#connect">Connect an agent</a></div>
+        <p class="p38-muted">Independent build, based on the open source <a href="https://github.com/Concordium/concordium-browser-wallet" target="_blank" rel="noopener noreferrer">Concordium Browser Wallet</a>. It is not a Concordium release and has not been audited. Please use small amounts.</p>
+      </div>
+      <figure class="caw-video">
+        <video controls playsinline preload="none" width="720" height="1280" poster="/images/video-agent-os-wallet-poster.jpg" aria-label="Agent OS Wallet, 52 seconds, with voice-over" aria-describedby="aosw-video-text">
+          <source src="/media/agent-os-wallet-52s.mp4" type="video/mp4">
+          <track kind="captions" src="/media/agent-os-wallet-52s.vtt" srclang="en" label="English">
+          <a href="/media/agent-os-wallet-52s.mp4">Download the video</a>
+        </video>
+        <figcaption>Two real test payments to our shop in 52 seconds, with voice-over and captions.</figcaption>
+      </figure>
+    </section>
+
+    <nav class="caw-toc" aria-label="On this page">
+      <a href="#networks">Networks</a><a href="#download">Download</a><a href="#install">Install</a><a href="#connect">Connect an agent</a><a href="#usdc">Pay in USDC</a><a href="#agent-id">Agent ID</a><a href="#automatic">Automatic payments</a><a href="#safety">Safety</a><a href="#tested">What has been tested</a><a href="#gallery">Gallery</a><a href="#help">Help</a><a href="#changelog">Changelog</a>
+    </nav>
+
+    <details class="caw-details">
+      <summary>What the video shows</summary>
+      <p id="aosw-video-text">The overview shows CCD and USDC on each network. An agent asks to connect. The owner gives it a limit in USDC and approves. The agent gets a price of 0.01 USDC from our test shop and asks to pay. The owner checks the amount, the network and the recipient, and clicks. The shop collects the <a href="https://sepolia.basescan.org/tx/0x3a7860449c319286f17ebf2d9e7b67c7b51975496aa6a5934db600d41a62f812" target="_blank" rel="noopener noreferrer" aria-label="First payment in the video on BaseScan">payment</a>, and the wallet finds it on the chain. Then automatic payments are on, and a <a href="https://sepolia.basescan.org/tx/0x5c0d9bc4bdbbd8fe05270bcf97594511b759197ce6af02f6bab2671f7d298173" target="_blank" rel="noopener noreferrer" aria-label="Second payment in the video on BaseScan">second payment</a> goes through without a click. The last picture shows two agents with their own accounts.</p>
+      <p>The payments on Base Sepolia and the shop are real. The Concordium balance and the list of two agents come from a simulated network, a test script plays the agent, waiting time is cut, and the cursor and a computer-generated voice are added.</p>
+    </details>
+
+    <section id="networks" class="caw-gap" aria-labelledby="aosw-h-networks">
+      <h2 id="aosw-h-networks" class="p38-h2">What it holds</h2>
+      <div class="caw-table"><table><thead><tr><th scope="col">Network</th><th scope="col">Money</th><th scope="col">Test network</th></tr></thead><tbody><tr><td>Concordium</td><td>CCD and protocol-level tokens</td><td>Concordium Testnet</td></tr><tr><td>Base</td><td>USDC</td><td>Base Sepolia</td></tr><tr><td>XDC Network</td><td>USDC</td><td>XDC Apothem</td></tr><tr><td>Solana</td><td>USDC</td><td>Solana Devnet</td></tr><tr><td>NEAR</td><td>USDC</td><td>NEAR Testnet</td></tr></tbody></table></div>
+      <p>All accounts come from one recovery phrase. The wallet shows either real money or test money, never both, and follows the network you choose. Only Circle’s own USDC contracts count.</p>
+    </section>
+
+    <section id="download" class="caw-gap" aria-labelledby="aosw-h-download">
+      <div class="p41-card caw-download">
+        <img src="/agent-os-wallet/logo.svg" width="112" height="112" alt="Agent OS Wallet logo">
+        <div>
+          <h2 id="aosw-h-download" class="p38-h2">Agent OS Wallet</h2>
+          <p>Test build 0.8.0 for Chrome, Chromium, Brave and Edge. ZIP file, 7 MB. It contains the browser extension and an install guide.</p>
+          <div class="p41-cta-row"><a class="p41-btn-primary" href="/agent-os-wallet/agent-os-wallet-0.8.0.zip" download>Download for Chrome</a><a class="p41-btn-secondary" href="https://github.com/ronnikc/agent-os-wallet" target="_blank" rel="noopener noreferrer">View source</a></div>
+          <p class="p38-muted">It is not in the Chrome Web Store yet, so you load it yourself as shown below. It runs next to the Concordium wallet and the Concordium Agent Wallet, with its own accounts and passcode.</p>
+        </div>
+      </div>
+      <details class="caw-details">
+        <summary>Verify the download yourself (optional)</summary>
+        <div class="caw-code">
+          <div class="caw-code-bar"><span>macOS or Linux</span><button type="button" class="caw-copy" data-copy-target="aosw-1" aria-label="Copy: macOS or Linux">Copy</button></div>
+          <pre id="aosw-1" class="p41-pre" tabindex="0"><code>shasum -a 256 agent-os-wallet-0.8.0.zip</code></pre>
+        </div>
+        <div class="caw-code">
+          <div class="caw-code-bar"><span>Windows PowerShell</span><button type="button" class="caw-copy" data-copy-target="aosw-2" aria-label="Copy: Windows PowerShell">Copy</button></div>
+          <pre id="aosw-2" class="p41-pre" tabindex="0"><code>Get-FileHash agent-os-wallet-0.8.0.zip</code></pre>
+        </div>
+        <div class="caw-code">
+          <div class="caw-code-bar"><span>Expected SHA-256</span><button type="button" class="caw-copy" data-copy-target="aosw-3" aria-label="Copy: Expected SHA-256">Copy</button></div>
+          <pre id="aosw-3" class="p41-pre" tabindex="0"><code>d131e18f2716ada2c68fe91d2a7d72f2c0b27dbd574038d0bf82156950008a13</code></pre>
+        </div>
+      </details>
+    </section>
+
+    <section id="install" class="caw-gap" aria-labelledby="aosw-h-install">
+      <h2 id="aosw-h-install" class="p38-h2">Install in Chrome</h2>
+      <ol class="caw-steps">
+        <li>
+          <h3 class="p38-h3">Unzip the download</h3>
+          <p>Put the folder somewhere permanent, such as your home folder. Chrome runs the wallet from there, so do not delete it.</p>
+        </li>
+        <li>
+          <h3 class="p38-h3">Load the extension</h3>
+          <p>Open the address below and turn on <strong>Developer mode</strong> at the top right. Select <strong>Load unpacked</strong> and choose the <code>extension</code> folder, not the ZIP file. In Edge open <code>edge://extensions</code>, in Brave <code>brave://extensions</code>. Then pin <strong>Agent OS Wallet</strong> with the puzzle icon.</p>
+          <div class="caw-code">
+          <div class="caw-code-bar"><span>Paste in the address bar</span><button type="button" class="caw-copy" data-copy-target="aosw-4" aria-label="Copy: Paste in the address bar">Copy</button></div>
+          <pre id="aosw-4" class="p41-pre" tabindex="0"><code>chrome://extensions</code></pre>
+        </div>
+        </li>
+        <li>
+          <h3 class="p38-h3">Create a new wallet</h3>
+          <p>Use a new recovery phrase and write it down. Do not restore your main wallet. Pick Testnet first.</p>
+        </li>
+        <li>
+          <h3 class="p38-h3">Create two accounts</h3>
+          <p>One account is yours, the other one is for your agent. Each further agent needs one more. Testnet has test identity providers. Mainnet needs an ID check with an identity provider.</p>
+        </li>
+        <li>
+          <h3 class="p38-h3">Get test money</h3>
+          <p>Open <strong>Activity</strong> and select <strong>Request CCD</strong> for free test CCD. For test USDC, select a USDC network on the overview, then <strong>Receive</strong>, copy the address and paste it at <a href="https://faucet.circle.com" target="_blank" rel="noopener noreferrer">faucet.circle.com</a>.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section id="connect" class="caw-gap" aria-labelledby="aosw-h-connect">
+      <h2 id="aosw-h-connect" class="p38-h2">Connect an agent</h2>
+      <p>Select the robot icon. The wallet first asks where your agent runs.</p>
+      <div class="caw-pair">
+        <article class="p41-card">
+          <h3 class="p38-h3">In a browser tab or on a phone</h3>
+          <p>For example Claude or ChatGPT on the web. You install nothing else.</p>
+          <ol class="caw-list"><li>In the settings of your agent app, add a custom connector with the address below.</li><li>Connect it. A page opens and shows a code.</li><li>Type the code into the wallet within five minutes. Use only a code from a page you opened yourself.</li><li>Set the limits and select <strong>Approve connection</strong>.</li></ol>
+          <div class="caw-code">
+          <div class="caw-code-bar"><span>Address for your agent app</span><button type="button" class="caw-copy" data-copy-target="aosw-5" aria-label="Copy: Address for your agent app">Copy</button></div>
+          <pre id="aosw-5" class="p41-pre" tabindex="0"><code>https://relay.agent-os-protocol.com/mcp</code></pre>
+        </div>
+        </article>
+        <article class="p41-card">
+          <h3 class="p38-h3">On this computer</h3>
+          <p>For example Claude Code, Codex or the Code tab of Claude Desktop.</p>
+          <ol class="caw-list"><li>In the wallet select <strong>Copy instructions</strong>.</li><li>Paste them into your agent. It installs a small helper program and may ask before it runs a command.</li><li>Open the wallet again, check the limits and select <strong>Approve connection</strong>.</li></ol>
+        </article>
+      </div>
+      <p>You can connect up to eight agents. Each one pays from its own account and has its own limits, history and Agent ID. Pausing or revoking one leaves the others alone.</p>
+      <div class="caw-shots"><figure class="caw-shot"><img src="/agent-os-wallet/gallery/connect.webp" width="750" height="1240" loading="lazy" decoding="async" alt="An agent wants to connect. The wallet names the agent, its account and its limits."><figcaption>The agent asks to connect.</figcaption></figure><figure class="caw-shot"><img src="/agent-os-wallet/gallery/limits.webp" width="750" height="1240" loading="lazy" decoding="async" alt="Set the limits. Per payment, per day and in total, for each currency."><figcaption>You set the limits.</figcaption></figure><figure class="caw-shot"><img src="/agent-os-wallet/gallery/review.webp" width="750" height="1240" loading="lazy" decoding="async" alt="Approve a payment. Amount, network, recipient and fee. Nothing moves until you click."><figcaption>You check each payment.</figcaption></figure><figure class="caw-shot"><img src="/agent-os-wallet/gallery/agents.webp" width="840" height="1440" loading="lazy" decoding="async" alt="Several agents. The list shows what each one does and who waits for you."><figcaption>Several agents in one list.</figcaption></figure></div>
+    </section>
+
+    <section id="usdc" class="caw-gap" aria-labelledby="aosw-h-usdc">
+      <h2 id="aosw-h-usdc" class="p38-h2">Pay in USDC</h2>
+      <p>Shops on the internet can ask for USDC with the open x402 standard. Your agent passes the price to the wallet. The wallet signs a payment for exactly that amount and recipient, and the shop collects it and pays the network fee.</p>
+      <ol class="caw-list">
+        <li>Open the agent with the robot icon, select <strong>Edit limits</strong> and choose USDC under <strong>Add a token</strong>.</li>
+        <li>On the overview select the same network, open the tab of the agent and select <strong>Receive</strong>. Send it only what it may spend.</li>
+        <li>Give the agent the address of a shop. Our test shop sells a receipt for 0.01 test USDC.</li>
+      </ol>
+      <div class="caw-code">
+          <div class="caw-code-bar"><span>Paste into your agent (Base Sepolia, test money)</span><button type="button" class="caw-copy" data-copy-target="aosw-6" aria-label="Copy: Paste into your agent (Base Sepolia, test money)">Copy</button></div>
+          <pre id="aosw-6" class="p41-pre caw-wrap" tabindex="0"><code>Test my Agent OS Wallet with one x402 payment in test USDC.
+1. Call get_budget. Stop if the network is not testnet or there is no USDC on Base Sepolia.
+2. Get https://agent-os-protocol.com/concordium-agent-wallet/x402?network=base-sepolia and keep the PAYMENT-REQUIRED header of the 402 answer.
+3. Stop if the price is not 0.01 USDC on Base Sepolia (eip155:84532).
+4. Call pay_x402 with a new order name and that header. I approve it in my wallet.
+5. Call payment_status until it returns payment_signature. Send the same request again with that value in the header PAYMENT-SIGNATURE.
+6. Show me the receipt. Then call payment_status until it is finalized. Never pay twice.</code></pre>
+        </div>
+      <details class="caw-details"><summary>The same on Solana Devnet</summary>
+        <div class="caw-code">
+          <div class="caw-code-bar"><span>Paste into your agent (Solana Devnet, test money)</span><button type="button" class="caw-copy" data-copy-target="aosw-7" aria-label="Copy: Paste into your agent (Solana Devnet, test money)">Copy</button></div>
+          <pre id="aosw-7" class="p41-pre caw-wrap" tabindex="0"><code>Test my Agent OS Wallet with one x402 payment in test USDC.
+1. Call get_budget. Stop if the network is not testnet or there is no USDC on Solana Devnet.
+2. Get https://agent-os-protocol.com/concordium-agent-wallet/x402?network=solana-devnet and keep the PAYMENT-REQUIRED header of the 402 answer.
+3. Stop if the price is not 0.01 USDC on Solana Devnet.
+4. Call pay_x402 with a new order name and that header. I approve it in my wallet.
+5. Call payment_status until it returns payment_signature. Send the same request again with that value in the header PAYMENT-SIGNATURE.
+6. Show me the receipt. Then call payment_status until it is finalized. Never pay twice.</code></pre>
+        </div>
+      </details>
+      <p>To send USDC yourself you need a little of the coin of that network, such as ETH on Base. Your agent does not need it.</p>
+    </section>
+
+    <section id="agent-id" class="caw-gap" aria-labelledby="aosw-h-agent-id">
+      <h2 id="aosw-h-agent-id" class="p38-h2">Give your agent an ID</h2>
+      <p>An Agent ID is a public entry in the Concordium Agent Registry. It shows who owns the agent and which account pays for it. On Mainnet, Concordium’s sponsor service pays for it.</p>
+      <ol class="caw-list">
+        <li>Select the robot icon, then <strong>Agent ID</strong>. Enter a name and choose your account and the account of the agent.</li>
+        <li>Sign the Agent Card, mint the Agent ID and let the account pay for this agent. The wallet leads you through the three steps.</li>
+        <li>If you want, link the accounts on Base, XDC Network and Solana too. A shop that gets a payment from them can then find the Agent ID. NEAR cannot be linked yet.</li>
+      </ol>
+      <p>Everything in the registry is public and the history stays. New Agent Cards also carry a second signature of the post-quantum type ML-DSA-65.</p>
+    </section>
+
+    <section id="automatic" class="caw-gap" aria-labelledby="aosw-h-automatic">
+      <h2 id="aosw-h-automatic" class="p38-h2">Let it pay by itself</h2>
+      <p>This is off until you choose it. Select <strong>Edit limits</strong>, set <strong>When the agent wants to pay</strong> to <strong>Pay automatically within the limits</strong>, name the accounts it may pay or allow any account, and confirm with your passcode.</p>
+      <p>The wallet then pays every request that fits, also when its window is closed. Everything else is declined. After a pause or a restart of Chrome, you turn it on again with your passcode. Nobody checks these payments before they are sent, so keep only what the agent may spend in its account.</p>
+    </section>
+
+    <section id="safety" class="caw-pair caw-gap" aria-label="Safety and limits">
+      <article class="p41-card">
+        <h2 class="p38-h2">What protects your funds</h2>
+        <ul class="caw-list"><li>Keys stay in the browser wallet. The helper program and the relay have none.</li><li>Every payment needs your click, or limits you approved with your passcode.</li><li>The agent cannot change the amount or the recipient after you approved.</li><li>After a lost connection the wallet checks the chain. It does not pay again.</li><li>The wallet keeps its own count of the limits and trusts no other.</li><li><strong>Pause agent</strong> and <strong>Revoke access</strong> work at once.</li></ul>
+      </article>
+      <article class="p41-card">
+        <h2 class="p38-h2">What to watch for</h2>
+        <ul class="caw-list"><li>This is a test build without an independent audit. Keep small amounts in it.</li><li>Payments cannot be reversed. Check the recipient.</li><li>The agent supplies the name of the shop. The wallet cannot verify it.</li><li>A signed USDC payment counts as spent at once. If the shop does not collect it, the amount returns to your limits, which can take half an hour.</li><li>A CCD payment costs about 7.4 CCD in network fees, about one euro cent. It counts towards the daily limit.</li><li>Send only USDC to the USDC addresses, and only on the named network.</li></ul>
+      </article>
+    </section>
+
+    <section id="tested" class="caw-gap" aria-labelledby="aosw-h-tested">
+      <h2 id="aosw-h-tested" class="p38-h2">What has been tested</h2>
+      <div class="caw-table"><table><thead><tr><th scope="col">Test</th><th scope="col">Result</th></tr></thead><tbody><tr><td>Wallet code</td><td>506 of 506 automated tests passed.</td></tr><tr><td>Payments in USDC</td><td>44 of 44 browser checks for the test networks and 45 of 45 for the real ones passed against simulated networks: limits, changed prices, lost answers, double clicks and automatic payments.</td></tr><tr><td>The rest of the wallet</td><td>191 of 191 further browser checks passed: Concordium payments, the relay, several agents, NEAR, links to the Agent ID, and two wallets side by side.</td></tr><tr><td>Base Sepolia</td><td>Real payments in test USDC to our shop on 1 January 2027, <a href="https://sepolia.basescan.org/tx/0x3a7860449c319286f17ebf2d9e7b67c7b51975496aa6a5934db600d41a62f812" target="_blank" rel="noopener noreferrer" aria-label="Payment approved by hand on BaseScan">one approved by hand</a> and <a href="https://sepolia.basescan.org/tx/0x5c0d9bc4bdbbd8fe05270bcf97594511b759197ce6af02f6bab2671f7d298173" target="_blank" rel="noopener noreferrer" aria-label="Automatic payment on BaseScan">one automatic</a>. The wallet found both on the chain.</td></tr><tr><td>Base and XDC Network</td><td>The real USDC contracts accepted a signature of the wallet in a trial run that moves no money, and refused a changed amount.</td></tr><tr><td>Concordium</td><td>The payment and Agent ID code comes from the <a href="/concordium-agent-wallet/">Concordium Agent Wallet</a>, which made real payments and minted Agent IDs on Testnet and Mainnet.</td></tr><tr><td>Not tested yet</td><td>A payment in real USDC. Test USDC payments on XDC Apothem, Solana Devnet and NEAR Testnet. Windows. Agents other than Claude.</td></tr></tbody></table></div>
+    </section>
+
+    <section id="gallery" class="caw-gap" aria-labelledby="aosw-h-gallery">
+      <h2 id="aosw-h-gallery" class="p38-h2">The wallet in pictures</h2>
+      <p>All pictures show Testnet. Some balances come from a simulated network. Select a picture to enlarge it.</p>
+      <ul class="caw-gallery"><li><a class="caw-thumb" href="/agent-os-wallet/gallery/overview.webp" data-title="Your money in one place" data-caption="CCD on top, then USDC on each network."><span class="caw-frame"><img src="/agent-os-wallet/gallery/overview.webp" width="750" height="1240" loading="lazy" decoding="async" alt=""></span><strong>Your money in one place</strong><span>CCD on top, then USDC on each network.</span></a></li><li><a class="caw-thumb" href="/agent-os-wallet/gallery/receive.webp" data-title="Receive USDC" data-caption="Your account and one for each agent, as a code and as text."><span class="caw-frame"><img src="/agent-os-wallet/gallery/receive.webp" width="750" height="1240" loading="lazy" decoding="async" alt=""></span><strong>Receive USDC</strong><span>Your account and one for each agent, as a code and as text.</span></a></li><li><a class="caw-thumb" href="/agent-os-wallet/gallery/connect.webp" data-title="An agent wants to connect" data-caption="The wallet names the agent, its account and its limits."><span class="caw-frame"><img src="/agent-os-wallet/gallery/connect.webp" width="750" height="1240" loading="lazy" decoding="async" alt=""></span><strong>An agent wants to connect</strong><span>The wallet names the agent, its account and its limits.</span></a></li><li><a class="caw-thumb" href="/agent-os-wallet/gallery/limits.webp" data-title="Set the limits" data-caption="Per payment, per day and in total, for each currency."><span class="caw-frame"><img src="/agent-os-wallet/gallery/limits.webp" width="750" height="1240" loading="lazy" decoding="async" alt=""></span><strong>Set the limits</strong><span>Per payment, per day and in total, for each currency.</span></a></li><li><a class="caw-thumb" href="/agent-os-wallet/gallery/agent.webp" data-title="The page of the agent" data-caption="Its balances and what it spent today."><span class="caw-frame"><img src="/agent-os-wallet/gallery/agent.webp" width="750" height="1240" loading="lazy" decoding="async" alt=""></span><strong>The page of the agent</strong><span>Its balances and what it spent today.</span></a></li><li><a class="caw-thumb" href="/agent-os-wallet/gallery/review.webp" data-title="Approve a payment" data-caption="Amount, network, recipient and fee. Nothing moves until you click."><span class="caw-frame"><img src="/agent-os-wallet/gallery/review.webp" width="750" height="1240" loading="lazy" decoding="async" alt=""></span><strong>Approve a payment</strong><span>Amount, network, recipient and fee. Nothing moves until you click.</span></a></li><li><a class="caw-thumb" href="/agent-os-wallet/gallery/paid.webp" data-title="Paid" data-caption="The wallet found the payment on the chain."><span class="caw-frame"><img src="/agent-os-wallet/gallery/paid.webp" width="750" height="1240" loading="lazy" decoding="async" alt=""></span><strong>Paid</strong><span>The wallet found the payment on the chain.</span></a></li><li><a class="caw-thumb" href="/agent-os-wallet/gallery/solana.webp" data-title="The same on Solana" data-caption="Every review names the network and says if it is test money."><span class="caw-frame"><img src="/agent-os-wallet/gallery/solana.webp" width="750" height="1240" loading="lazy" decoding="async" alt=""></span><strong>The same on Solana</strong><span>Every review names the network and says if it is test money.</span></a></li><li><a class="caw-thumb" href="/agent-os-wallet/gallery/near.webp" data-title="And on NEAR" data-caption="The agent needs no coin for network fees."><span class="caw-frame"><img src="/agent-os-wallet/gallery/near.webp" width="750" height="1240" loading="lazy" decoding="async" alt=""></span><strong>And on NEAR</strong><span>The agent needs no coin for network fees.</span></a></li><li><a class="caw-thumb" href="/agent-os-wallet/gallery/agents.webp" data-title="Several agents" data-caption="The list shows what each one does and who waits for you."><span class="caw-frame"><img src="/agent-os-wallet/gallery/agents.webp" width="840" height="1440" loading="lazy" decoding="async" alt=""></span><strong>Several agents</strong><span>The list shows what each one does and who waits for you.</span></a></li><li><a class="caw-thumb" href="/agent-os-wallet/gallery/auto.webp" data-title="Automatic payments" data-caption="On until you pause, change or end them."><span class="caw-frame"><img src="/agent-os-wallet/gallery/auto.webp" width="750" height="1240" loading="lazy" decoding="async" alt=""></span><strong>Automatic payments</strong><span>On until you pause, change or end them.</span></a></li><li><a class="caw-thumb" href="/agent-os-wallet/gallery/link.webp" data-title="Linked to an Agent ID" data-caption="Shops can find the Agent ID behind a payment. Only if you want it."><span class="caw-frame"><img src="/agent-os-wallet/gallery/link.webp" width="750" height="1240" loading="lazy" decoding="async" alt=""></span><strong>Linked to an Agent ID</strong><span>Shops can find the Agent ID behind a payment. Only if you want it.</span></a></li></ul>
+      <dialog id="caw-viewer" class="caw-viewer" aria-labelledby="caw-viewer-title">
+      <div class="caw-viewer-bar"><p><strong id="caw-viewer-title"></strong> <span id="caw-viewer-count"></span></p><button type="button" class="caw-copy" data-close>Close</button></div>
+      <div class="caw-viewer-stage" tabindex="0" aria-label="Picture, scrollable"><img alt=""></div>
+      <p id="caw-viewer-caption" aria-live="polite"></p>
+      <div class="caw-viewer-nav"><button type="button" class="caw-copy" data-step="-1">Previous</button><button type="button" class="caw-copy" data-step="1">Next</button></div>
+    </dialog>
+    </section>
+
+    <section id="help" class="caw-gap" aria-labelledby="aosw-h-help">
+      <h2 id="aosw-h-help" class="p38-h2">Help</h2>
+      <details class="caw-details"><summary>I do not see USDC</summary><p>USDC appears on the overview when Concordium Mainnet or Testnet is selected. Other networks do not have it.</p></details>
+      <details class="caw-details"><summary>My USDC does not show up</summary><p>Check that the network is the same and that you sent it to the address of this wallet. Money for an agent is in the tab of that agent.</p></details>
+      <details class="caw-details"><summary>The account on NEAR is not open</summary><p>Your own account opens when it receives a little NEAR for the first time. Then send USDC from it to the account of the agent, and the wallet opens that one too.</p></details>
+      <details class="caw-details"><summary>How do I update?</summary><p>Replace the contents of the folder with the new version and select the reload arrow on the card in <code>chrome://extensions</code>. If an agent runs on this computer, open it in the wallet, select <strong>Setup instructions</strong> and paste them into the agent again. Your accounts, agents and limits stay.</p></details>
+      <details class="caw-details"><summary>I use the Concordium Agent Wallet. Should I change?</summary><p>Both stay available. This wallet adds USDC, several agents and links between networks. It has its own accounts, so nothing moves by itself.</p></details>
+      <details class="caw-details"><summary>How do I remove it?</summary><p>Move your funds out first. Then select <strong>Remove</strong> on the card in <code>chrome://extensions</code>. Removing it deletes the wallet from this browser, so keep the recovery phrase until all accounts are empty.</p></details>
+      <p>Questions or a mistake? Write to <a href="mailto:ronni@gothard.dk">ronni@gothard.dk</a>. Never send your recovery phrase.</p>
+    </section>
+
+    <section id="changelog" class="caw-gap" aria-labelledby="aosw-h-changelog">
+      <h2 id="aosw-h-changelog" class="p38-h2">Changelog</h2>
+      <div class="caw-table"><table><thead><tr><th scope="col">Version</th><th scope="col">New</th></tr></thead><tbody><tr><td>0.8.0</td><td>USDC on Mainnet: Base, XDC Network, Solana and NEAR.</td></tr><tr><td>0.7.0</td><td>USDC on NEAR Testnet.</td></tr><tr><td>0.6.1</td><td>The agent sees the network fee and the largest payment that still fits.</td></tr><tr><td>0.6.0</td><td>Several agents in one wallet, up to eight.</td></tr><tr><td>0.5.0</td><td>USDC on Solana Devnet, and <strong>Add funds</strong> for the agent.</td></tr><tr><td>0.4.0</td><td>USDC on XDC Apothem.</td></tr><tr><td>0.3.0</td><td>Link the account on Base to the Agent ID.</td></tr><tr><td>0.2.1</td><td>USDC on Base Sepolia and x402 payments.</td></tr><tr><td>0.1.0</td><td>First version, based on the Concordium Browser Wallet with the Agent Wallet.</td></tr></tbody></table></div>
+    </section>
+  </main>
+
+  <footer class="p41-site-footer">
+    <div class="p41-footer-inner">
+      <nav class="p41-footer-nav" aria-label="Footer navigation">
+        <a href="/">Home</a>
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="/download/">Download</a>
+        <a href="/trust/">Trust</a>
+        <a href="/verify/">Offline Verifier</a>
+        <a href="/news/">News</a>
+        <a href="/resources/">Resources</a>
+        <a href="https://wallet.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Isolated Web Wallet</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+      <div class="p41-footer-meta">
+        <span>Apache-2.0 open source · Browse only · $0 default · Copyright © 2026 R Digital</span>
+        <a class="p41-footer-credit" href="https://r-digital.tech/" target="_blank" rel="noopener noreferrer">
+          <img src="/images/r-digital-logo.svg" alt="" width="22" height="22">
+          <span>Powered by R Digital</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+  <script type="module" src="/shared/site-shell.js"></script>
+  <script type="module" src="/quickstart/quickstart.js"></script>
+  <script type="module" src="/concordium-agent-wallet/gallery.js"></script>
+</body>
+</html>

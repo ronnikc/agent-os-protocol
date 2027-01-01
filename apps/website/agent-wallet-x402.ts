@@ -7,23 +7,72 @@
 // Concordium transfer and repeats the request with the transaction hash. The service holds no key and stores
 // nothing: every answer is read from the chain through Concordium's public wallet proxy.
 //
-// With ?network=base-sepolia the price is in test USDC and follows the "exact" scheme of x402: the client signs
-// the payment, and the public facilitator of x402.org checks it, sends it to the chain and pays the gas.
+// With ?network=base-sepolia or solana-devnet the price is in test USDC and follows the "exact" scheme of x402: the
+// client signs the payment, and a public facilitator checks it, sends it to the chain and pays the network fee.
+// Real USDC works the same way with ?network=base or solana, as soon as an account to pay to is set below.
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createPrivateKey, randomBytes, sign } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 export const X402_PATH = '/concordium-agent-wallet/x402';
 export const TESTERS_PATH = '/api/agent-wallet-testers.json';
 export const SITE_ORIGIN = 'https://agent-os-protocol.com';
 
-/** Test money only. The official USDC contract of Circle on Base Sepolia. */
-export const USDC_NETWORK = 'base-sepolia';
-export const USDC_OFFER = {
-  scheme: 'exact', network: 'eip155:84532', asset: '0x036CbD53842c5426634e7929541eC2318f3dCF7e', amount: '10000',
-  payTo: '0x8d1073a0b5cf1e35Fed57eDf40e758e326BD2271', maxTimeoutSeconds: 300, extra: { name: 'USDC', version: '2' },
-} as const;
-const FACILITATOR = 'https://x402.org/facilitator/settle';
+export type UsdcNetwork = 'base-sepolia' | 'solana-devnet' | 'base' | 'solana';
+interface UsdcShop {
+  title: string; facilitator: string; explorer: (transaction: string) => string;
+  offer: { scheme: 'exact'; network: string; asset: string; amount: '10000'; payTo: string; maxTimeoutSeconds: number; extra: Record<string, unknown> };
+}
+/** Where real USDC goes. A network without an account here is not offered. */
+const REAL_PAY_TO: { base?: string; solana?: string } = {};
+
+const TEST_FACILITATOR = 'https://x402.org/facilitator/settle';
+// Settles real payments without an account of ours, the first 1000 for free.
+const REAL_FACILITATOR = 'https://facilitator.payai.network/settle';
+// The facilitator of Coinbase takes over on Base as soon as the server has a key of the Coinbase Developer Platform.
+const COINBASE = { host: 'api.cdp.coinbase.com', path: '/platform/v2/x402/settle' };
+export interface CoinbaseKey { id: string; secret: string }
+const keyFromServer = (): CoinbaseKey | undefined => {
+  const { CDP_API_KEY_ID: id, CDP_API_KEY_SECRET: secret } = process.env;
+  return id && secret ? { id, secret } : undefined;
+};
+/** A token for one request, valid for two minutes, in the form that @coinbase/x402 sends. */
+export function coinbaseToken({ id, secret }: CoinbaseKey, now: number) {
+  const raw = Buffer.from(secret, 'base64');
+  if (raw.length !== 64) throw new Error('CDP_API_KEY_SECRET has to be an Ed25519 key');
+  const key = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), raw.subarray(0, 32)]), format: 'der', type: 'pkcs8' });
+  const time = Math.floor(now / 1000);
+  const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const text = `${part({ alg: 'EdDSA', kid: id, typ: 'JWT', nonce: randomBytes(16).toString('hex') })}.${
+    part({ sub: id, iss: 'cdp', uris: [`POST ${COINBASE.host}${COINBASE.path}`], iat: time, nbf: time, exp: time + 120 })}`;
+  return `${text}.${sign(null, Buffer.from(text), key).toString('base64url')}`;
+}
+const price = (network: string, asset: string, payTo: string, maxTimeoutSeconds: number, extra: Record<string, unknown>) =>
+  ({ scheme: 'exact', network, asset, amount: '10000', payTo, maxTimeoutSeconds, extra }) as const;
+
+/** 0.01 USDC on each network. Only the official contracts of Circle, each under the name that it signs with. */
+export function usdcShops(real: { base?: string; solana?: string } = REAL_PAY_TO): Partial<Record<UsdcNetwork, UsdcShop>> {
+  return {
+    'base-sepolia': {
+      title: 'Base Sepolia, test money', facilitator: TEST_FACILITATOR, explorer: t => `https://sepolia.basescan.org/tx/${t}`,
+      offer: price('eip155:84532', '0x036CbD53842c5426634e7929541eC2318f3dCF7e', '0x8d1073a0b5cf1e35Fed57eDf40e758e326BD2271', 300, { name: 'USDC', version: '2' }),
+    },
+    'solana-devnet': {
+      title: 'Solana Devnet, test money', facilitator: TEST_FACILITATOR, explorer: t => `https://explorer.solana.com/tx/${t}?cluster=devnet`,
+      offer: price('solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1', '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', 'FoaqgUeTSLicJyYDGjHgaJi2YgRFTw8PGCfE42zfDeNk', 60,
+        { feePayer: 'CKPKJWNdJEqa81x7CkZ14BVPiY6y16Sxs7owznqtWYp5', transactionVersions: [0, 1] }),
+    },
+    ...(real.base ? { base: {
+      title: 'Base, real money', facilitator: REAL_FACILITATOR, explorer: (t: string) => `https://basescan.org/tx/${t}`,
+      offer: price('eip155:8453', '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', real.base, 300, { name: 'USD Coin', version: '2' }),
+    } } : {}),
+    ...(real.solana ? { solana: {
+      title: 'Solana, real money', facilitator: REAL_FACILITATOR, explorer: (t: string) => `https://explorer.solana.com/tx/${t}`,
+      offer: price('solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', real.solana, 60,
+        { feePayer: 'CjNFTjvBhbJJd2B5ePPMHRLx1ELZpa8dwQgGL727eKww', transactionVersions: [0, 1] }),
+    } } : {}),
+  };
+}
 const RECEIPTS_KEPT = 1000;
 
 type NetworkName = 'mainnet' | 'testnet';
@@ -101,7 +150,9 @@ export interface TesterList {
   network: NetworkName; payTo: string; payments: number; accounts: number; latest: Tester[]; checkedAt: string;
 }
 
-export function createAgentWalletX402(options: { fetch?: typeof fetch; now?: () => number } = {}) {
+export function createAgentWalletX402(options: { fetch?: typeof fetch; now?: () => number; realPayTo?: { base?: string; solana?: string }; coinbase?: CoinbaseKey } = {}) {
+  const shops = usdcShops(options.realPayTo);
+  const coinbase = options.coinbase ?? keyFromServer();
   const request = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
   const lists = new Map<NetworkName, { value: TesterList; at: number }>();
@@ -190,33 +241,35 @@ export function createAgentWalletX402(options: { fetch?: typeof fetch; now?: () 
   /** One answer per signed payment, so that a repeated request gets the same receipt and is not settled twice. */
   const settled = new Map<string, Promise<{ status: number; body: Record<string, unknown> }>>();
 
-  async function settle(paymentPayload: unknown, payer: string) {
+  async function settle(network: UsdcNetwork, { offer, facilitator, explorer }: UsdcShop, paymentPayload: unknown) {
     let answer;
     try {
-      const response = await request(FACILITATOR, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(30_000),
-        body: JSON.stringify({ x402Version: 2, paymentPayload, paymentRequirements: USDC_OFFER }),
+      const own = network === 'base' && coinbase;
+      const response = await request(own ? `https://${COINBASE.host}${COINBASE.path}` : facilitator, {
+        method: 'POST', headers: { 'content-type': 'application/json', ...(own ? { authorization: `Bearer ${coinbaseToken(own, now())}` } : {}) }, signal: AbortSignal.timeout(30_000),
+        body: JSON.stringify({ x402Version: 2, paymentPayload, paymentRequirements: offer }),
       });
       answer = await response.json() as Record<string, unknown>;
       if (typeof answer?.success !== 'boolean') throw new Error(`facilitator answered ${response.status}`);
     } catch {
       return { status: 503, body: { error: 'facilitator_unavailable', message: 'The payment could not be checked. Repeat the same request with the same signature. Do not sign a new payment.' } };
     }
-    if (!answer.success || !/^0x[0-9a-f]{64}$/i.test(String(answer.transaction))) {
+    const transaction = String(answer.transaction);
+    if (!answer.success || !(offer.network.startsWith('solana:') ? /^[1-9A-HJ-NP-Za-km-z]{64,88}$/ : /^0x[0-9a-f]{64}$/i).test(transaction)) {
       const reason = /^[a-z0-9_]{1,80}$/.test(String(answer.errorReason)) ? answer.errorReason : 'unknown';
       return { status: 402, body: { error: 'payment_refused', reason, message: 'The facilitator did not accept this payment. Look at the payment in the wallet before you pay again.' } };
     }
     return { status: 200, body: {
-      receipt: 'Agent OS Wallet test', status: 'paid', network: USDC_NETWORK, payer, payTo: USDC_OFFER.payTo,
-      amount: '0.010000 USDC', transaction: answer.transaction, paidAt: new Date(now()).toISOString(),
-      explorer: `https://sepolia.basescan.org/tx/${answer.transaction}`,
+      receipt: 'Agent OS Wallet test', status: 'paid', network, payer: /^(0x[0-9a-f]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$/i.test(String(answer.payer)) ? answer.payer : null,
+      payTo: offer.payTo, amount: '0.010000 USDC', transaction, paidAt: new Date(now()).toISOString(), explorer: explorer(transaction),
     } };
   }
 
-  async function handleUsdc(req: IncomingMessage, res: ServerResponse) {
+  async function handleUsdc(req: IncomingMessage, res: ServerResponse, network: UsdcNetwork, shop: UsdcShop) {
     const head = req.method === 'HEAD';
-    const url = `${SITE_ORIGIN}${X402_PATH}?network=${USDC_NETWORK}`;
-    const offer = { x402Version: 2, resource: { url, description: 'Agent OS Wallet test receipt (Base Sepolia, test money)', mimeType: 'application/json' }, accepts: [USDC_OFFER] };
+    const url = `${SITE_ORIGIN}${X402_PATH}?network=${network}`;
+    const wanted = shop.offer;
+    const offer = { x402Version: 2, resource: { url, description: `Agent OS Wallet test receipt (${shop.title})`, mimeType: 'application/json' }, accepts: [wanted] };
     const demand = (error: string, body: object) => send(res, 402, { ...offer, error, ...body }, { 'PAYMENT-REQUIRED': encode({ ...offer, error }) }, head);
     const raw = req.headers['payment-signature'];
     if (raw === undefined) {
@@ -225,17 +278,22 @@ export function createAgentWalletX402(options: { fetch?: typeof fetch; now?: () 
     let payment: any;
     try { payment = typeof raw === 'string' && raw.length <= 8192 ? JSON.parse(Buffer.from(raw, 'base64').toString('utf8')) : null; } catch { payment = null; }
     const { accepted, payload } = payment ?? {};
+    const solana = wanted.network.startsWith('solana:');
+    // Capital letters count on Solana.
+    const same = (x: unknown, y: string) => typeof x === 'string' && (solana ? x === y : x.toLowerCase() === y.toLowerCase());
     const { authorization: a, signature } = payload ?? {};
-    const same = (x: unknown, y: string) => typeof x === 'string' && x.toLowerCase() === y.toLowerCase();
-    const valid = payment?.x402Version === 2 && /^0x[0-9a-f]{130}$/i.test(signature) && /^0x[0-9a-f]{64}$/i.test(a?.nonce) && /^0x[0-9a-f]{40}$/i.test(a?.from) &&
-      accepted?.scheme === USDC_OFFER.scheme && accepted.network === USDC_OFFER.network && accepted.amount === USDC_OFFER.amount && a.value === USDC_OFFER.amount &&
-      same(accepted.asset, USDC_OFFER.asset) && same(accepted.payTo, USDC_OFFER.payTo) && same(a.to, USDC_OFFER.payTo);
+    // The facilitator reads the transaction of Solana and checks it against the offer.
+    const signed = solana
+      ? typeof payload?.transaction === 'string' && /^[A-Za-z0-9+/]{200,1644}={0,2}$/.test(payload.transaction)
+      : /^0x[0-9a-f]{130}$/i.test(signature) && /^0x[0-9a-f]{64}$/i.test(a?.nonce) && /^0x[0-9a-f]{40}$/i.test(a?.from) && a.value === wanted.amount && same(a.to, wanted.payTo);
+    const valid = payment?.x402Version === 2 && signed && accepted?.scheme === wanted.scheme && accepted.network === wanted.network &&
+      accepted.amount === wanted.amount && same(accepted.asset, wanted.asset) && same(accepted.payTo, wanted.payTo);
     if (!valid) return send(res, 400, { error: 'invalid_payment', message: 'The header PAYMENT-SIGNATURE does not hold a signed payment for this offer.' }, {}, head);
-    const key = createHash('sha256').update(raw as string).digest('hex');
+    const key = createHash('sha256').update(JSON.stringify([network, payload])).digest('hex');
     let result = settled.get(key);
     if (!result) {
       if (tooBusy()) return send(res, 503, { error: 'busy', message: 'Repeat the same request in a minute. Do not sign a new payment.' }, { 'Retry-After': '60' }, head);
-      result = settle(payment, a.from);
+      result = settle(network, shop, payment);
       settled.set(key, result);
       if (settled.size > RECEIPTS_KEPT) settled.delete(settled.keys().next().value!);
     }
@@ -243,7 +301,7 @@ export function createAgentWalletX402(options: { fetch?: typeof fetch; now?: () 
     if (status !== 200) settled.delete(key);
     if (status === 402) return demand(String(body.error), body);
     send(res, status, body, status === 200
-      ? { 'PAYMENT-RESPONSE': encode({ success: true, transaction: body.transaction, network: USDC_OFFER.network, payer: a.from, amount: USDC_OFFER.amount }) }
+      ? { 'PAYMENT-RESPONSE': encode({ success: true, transaction: body.transaction, network: wanted.network, payer: body.payer, amount: wanted.amount }) }
       : { 'Retry-After': '10' }, head);
   }
 
@@ -292,12 +350,12 @@ export function createAgentWalletX402(options: { fetch?: typeof fetch; now?: () 
       return true;
     }
     const name = url.searchParams.get('network') ?? 'mainnet';
-    const usdc = name === USDC_NETWORK && path === X402_PATH;
+    const usdc = path === X402_PATH && Object.hasOwn(shops, name) ? shops[name as UsdcNetwork] : undefined;
     if (!usdc && name !== 'mainnet' && name !== 'testnet') {
-      send(res, 400, { error: 'unknown_network', message: 'Use mainnet, testnet or base-sepolia.' });
+      send(res, 400, { error: 'unknown_network', message: `Use mainnet, testnet, ${Object.keys(shops).join(', ')}.` });
       return true;
     }
-    const work = usdc ? handleUsdc(req, res) : path === X402_PATH
+    const work = usdc ? handleUsdc(req, res, name as UsdcNetwork, usdc) : path === X402_PATH
       ? handleX402(req, res, name as NetworkName)
       : testers(name as NetworkName).then(
           value => send(res, 200, value, { 'Cache-Control': 'public, max-age=15' }, req.method === 'HEAD'),
