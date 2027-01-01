@@ -2991,3 +2991,71 @@ export interface WorkbenchPhase58StatusView {
 export async function fetchWorkbenchPhase58Status(): Promise<WorkbenchPhase58StatusView> {
   return fetchJson<WorkbenchPhase58StatusView>('/api/workbench/phase58/status');
 }
+
+export interface WorkbenchPhase59ComparisonEntry {
+  protocol: 'hierarchical' | 'peer_to_peer' | 'adversarial_debate' | 'self_organizing';
+  runId: string;
+  executionMode: 'scripted_offline_fixture' | 'live_model_run';
+  outcome: string;
+  winnerOptionId: string | null;
+  validDistinctVotes: number;
+  quorumRequired: number;
+  dissentCount: number;
+  messageCount: number;
+  refusalCount: number;
+  spentCostMicroUsd: number;
+  logRootHash: string;
+  roundTupleDigest: string;
+}
+
+export interface WorkbenchPhase59ComparisonReport {
+  schemaVersion: string;
+  executionMode: 'scripted_offline_fixture';
+  question: string;
+  evidenceRevision: string;
+  identicalInputsDigest: string;
+  costUsd: number;
+  defaultSpendMode: string;
+  authorityBoundary: string;
+  busMessagesNeverCountAsVotes: true;
+  results: WorkbenchPhase59ComparisonEntry[];
+  generatedAt: string;
+}
+
+export interface WorkbenchPhase59StatusView {
+  ok: true;
+  surface: 'desktop';
+  storeIsolatedFromCheckout: boolean;
+  defaultSpendMode: string;
+  busMessagesNeverCountAsVotes: true;
+  authorityBoundary: string;
+  supportedProtocols: string[];
+  runCount: number;
+  runs: Array<{
+    runId: string;
+    name: string;
+    protocol: string;
+    executionMode: 'scripted_offline_fixture' | 'live_model_run';
+    evidenceRevision: string;
+    currentRoundNumber: number;
+    busSnapshot: {
+      messageCount: number;
+      refusalCount: number;
+      spentCostMicroUsd: number;
+      hasUncertainReservations: boolean;
+    };
+  }>;
+  lastComparison: WorkbenchPhase59ComparisonReport | null;
+}
+
+export async function fetchWorkbenchPhase59Status(): Promise<WorkbenchPhase59StatusView> {
+  return fetchJson<WorkbenchPhase59StatusView>('/api/workbench/phase59/status');
+}
+
+export async function runWorkbenchPhase59Comparison(): Promise<{ ok: true; report: WorkbenchPhase59ComparisonReport }> {
+  return fetchJson<{ ok: true; report: WorkbenchPhase59ComparisonReport }>('/api/workbench/phase59/compare', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+}

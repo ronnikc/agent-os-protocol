@@ -2485,3 +2485,144 @@ body.p39-role-panel {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
+
+/* Phase 59 / Sprint 59.0.3 — Hosted Declarative Swarm Protocols & 3-Protocol Comparison */
+.p59-hosted-tablist {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 6px;
+  border-bottom: 1px solid var(--p41-edge);
+  padding-bottom: 4px;
+}
+
+.p59-hosted-tab {
+  position: relative;
+  flex: none;
+  padding: 6px 10px;
+  border: 1px solid var(--p41-edge);
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--p41-muted);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.p59-hosted-tab[aria-selected='true'] {
+  color: var(--p41-mint);
+  background: rgba(0, 229, 212, 0.1);
+}
+
+.p59-hosted-tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 3px solid var(--p41-mint);
+}
+
+.p59-hosted-budgets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.p59-hosted-budget-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.74rem;
+}
+
+.p59-hosted-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.25);
+}
+
+.p59-hosted-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.p59-hosted-progress::-webkit-progress-value {
+  background: var(--p41-mint);
+  border-radius: 999px;
+}
+
+.p59-hosted-progress::-moz-progress-bar {
+  background: var(--p41-mint);
+  border-radius: 999px;
+}
+
+.p59-hosted-table-wrap {
+  margin-top: 10px;
+  overflow: auto;
+  max-inline-size: 100%;
+  border: 1px solid var(--p41-edge);
+  border-radius: 8px;
+  container-type: inline-size;
+}
+
+.p59-hosted-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.76rem;
+  --label-2: "Outcome";
+  --label-3: "Winner";
+  --label-4: "Votes / Quorum";
+  --label-5: "Dissent";
+  --label-6: "Msgs (Blocked)";
+  --label-7: "Spend";
+}
+
+.p59-hosted-table caption {
+  text-align: left;
+  padding: 6px 10px;
+  font-weight: 700;
+  border-bottom: 1px solid var(--p41-edge);
+}
+
+.p59-hosted-table th,
+.p59-hosted-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--p41-edge);
+  text-align: left;
+}
+
+@container (width < 580px) {
+  .p59-hosted-table,
+  .p59-hosted-table thead,
+  .p59-hosted-table tbody,
+  .p59-hosted-table tr,
+  .p59-hosted-table th,
+  .p59-hosted-table td {
+    display: block;
+  }
+
+  .p59-hosted-table thead {
+    display: none;
+  }
+
+  .p59-hosted-table tr {
+    margin: 8px;
+    border: 1px solid var(--p41-edge);
+    border-radius: 6px;
+  }
+
+  .p59-hosted-table tbody th {
+    background: rgba(0, 229, 212, 0.1);
+    color: var(--p41-mint);
+  }
+
+  .p59-hosted-table td:nth-child(2)::before { content: var(--label-2) ": "; font-weight: 600; }
+  .p59-hosted-table td:nth-child(3)::before { content: var(--label-3) ": "; font-weight: 600; }
+  .p59-hosted-table td:nth-child(4)::before { content: var(--label-4) ": "; font-weight: 600; }
+  .p59-hosted-table td:nth-child(5)::before { content: var(--label-5) ": "; font-weight: 600; }
+  .p59-hosted-table td:nth-child(6)::before { content: var(--label-6) ": "; font-weight: 600; }
+  .p59-hosted-table td:nth-child(7)::before { content: var(--label-7) ": "; font-weight: 600; }
+}
