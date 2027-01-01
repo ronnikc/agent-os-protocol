@@ -13,7 +13,7 @@ const serverInfo = { name: 'concordium-agent-wallet', title: 'Concordium Agent W
 const instructions =
   'Real payments from the Concordium wallet of the user. The user approves each one in the wallet, unless the user turned on automatic payments; get_budget tells which. Never ask for a seed phrase, passcode or private key.';
 
-const id = { id: { type: 'string', maxLength: 40, description: 'The id that propose_payment returned' } };
+const id = { id: { type: 'string', maxLength: 40, description: 'The id that propose_payment or pay_x402 returned' } };
 const schema = (properties: object = {}, required = Object.keys(properties)) =>
   ({ type: 'object', properties, ...(required.length ? { required } : {}), additionalProperties: false });
 const read = { readOnlyHint: true, openWorldHint: false };
@@ -36,10 +36,10 @@ export const tools = [
   },
   {
     name: 'pay_x402', title: 'Pay an x402 service in USDC', annotations: write(true),
-    description: 'Ask the wallet to pay an x402 service in USDC on Base. First request the service. It answers 402 with the header PAYMENT-REQUIRED. Pass that header on unchanged. The wallet checks the price and the limits like propose_payment. Then read payment_status until it has payment_signature, and send the same request again at once with the header PAYMENT-SIGNATURE set to it. Use the signature for this one request only. It expires after a few minutes.',
+    description: 'Ask the wallet to pay an x402 service in USDC, on a network that get_budget lists. First request the service. It answers 402 with the header PAYMENT-REQUIRED. Pass that header on unchanged, or the JSON body of the answer if there is no such header. The wallet checks the price and the limits like propose_payment. Then read payment_status until it has payment_signature, and send the same request again at once with the header PAYMENT-SIGNATURE set to it. Use the signature for this one request only. It expires after a few minutes.',
     inputSchema: schema({
       order: { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,64}$', description: 'Your own ID for this purchase' },
-      payment_required: { type: 'string', maxLength: 8192, description: 'Value of the PAYMENT-REQUIRED header' },
+      payment_required: { type: 'string', maxLength: 8192, description: 'Value of the PAYMENT-REQUIRED header, or the JSON body' },
     }),
   },
   {
