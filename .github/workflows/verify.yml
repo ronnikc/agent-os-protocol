@@ -3,6 +3,11 @@ name: Verify
 on:
   pull_request:
   workflow_call:
+    inputs:
+      verified_sha:
+        description: Revision of the last successful deployment, to shorten the next one
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -10,12 +15,14 @@ permissions:
 jobs:
   verification-scope:
     uses: ./.github/workflows/ci-scope.yml
+    with:
+      verified_sha: ${{ inputs.verified_sha || '' }}
 
   # Keep the full matrix unconditional behind this gate. Hosted evidence
   # maps its successful check names to real, unconditional verify-all runs.
   ci-policy:
     needs: verification-scope
-    if: needs.verification-scope.outputs.docs_only != 'true'
+    if: needs.verification-scope.outputs.docs_only != 'true' && needs.verification-scope.outputs.content_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -24,6 +31,29 @@ jobs:
           persist-credentials: false
       - name: Test PR scope selection against real Git merge trees
         run: python3 -I scripts/ci/test_pr_scope.py
+
+  # Every check of verify-all that reads the website, the relay or documents, instead of the full matrix.
+  content:
+    needs: verification-scope
+    if: needs.verification-scope.outputs.content_only == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx tsc -b
+      - run: npm run build-workbench-ui
+      - run: npm run typecheck-scripts
+      - run: python3 -I scripts/ci/content_checks.py
+        env:
+          AGENT_OS_LOBBY_STORE_FILE: ${{ runner.temp }}/agent-os-verification-lobby.json
 
   verify:
     needs: ci-policy
@@ -122,3 +152,27 @@ jobs:
         env:
           AGENT_OS_TEST_POSTGRES_URL: postgres://agentos:agentos_ci_password@127.0.0.1:5432/agentos_governance
           AGENT_OS_REQUIRE_LIVE_POSTGRES: '1'
+
+  # One result for all paths. It fails if the scope was not decided or a job of the chosen path
+  # did not succeed, so that a skipped job can never count as verified.
+  verified:
+    needs: [verification-scope, ci-policy, content, verify, projects-chromium, macos-port-check, postgres-governance]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job of the chosen path
+        env:
+          DOCS_ONLY: ${{ needs.verification-scope.outputs.docs_only }}
+          CONTENT_ONLY: ${{ needs.verification-scope.outputs.content_only }}
+          SCOPE: ${{ needs.verification-scope.result }}
+          CONTENT: ${{ needs.content.result }}
+          FULL: ${{ needs.ci-policy.result }} ${{ needs.verify.result }} ${{ needs.projects-chromium.result }} ${{ needs.macos-port-check.result }} ${{ needs.postgres-governance.result }}
+        run: |
+          [[ "$SCOPE" == success ]] || exit 1
+          case "$DOCS_ONLY $CONTENT_ONLY" in
+            'true false') echo 'Planning documents only.' ;;
+            'false true') [[ "$CONTENT" == success ]] ;;
+            'false false') [[ "$FULL" == 'success success success success success' ]] ;;
+            *) exit 1 ;;
+          esac
