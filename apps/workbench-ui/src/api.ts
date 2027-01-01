@@ -3063,3 +3063,125 @@ export async function runWorkbenchPhase59Comparison(): Promise<{ ok: true; repor
     body: JSON.stringify({}),
   });
 }
+
+// ── Phase 60 (`v8.5.0`, `V9-18`, `V9-19`) — Unified Local Inference Compositor ──
+
+export interface WorkbenchPhase60EngineView {
+  lastTurn?: {
+    route: 'direct' | 'verified' | 'rollback' | 'draft_unavailable';
+    firstVerifiedTokenMs: number;
+    draftGenerationMs: number | null;
+    sampledRssBytes: number;
+    tokensPerSec: number | null;
+  } | null;
+  id: string;
+  family: 'ollama' | 'lmstudio' | 'llamacpp' | 'vllm' | 'sglang' | 'mlx' | 'unsloth';
+  baseUrl: string;
+  authorizationState: 'discovered_untrusted' | 'enrolled_authorized' | 'draining' | 'revoked';
+  health: 'healthy' | 'degraded' | 'draining' | 'offline' | 'unprobed';
+  models: string[];
+  prefixKvAdapterStatus: 'supported' | 'exact_prefix_fallback' | 'unsupported';
+  lastLatencyMs: number | null;
+  lastError: string | null;
+}
+
+export interface WorkbenchPhase60MeasuredTupleView {
+  tupleId: string;
+  evidenceClass: 'ci_fixture' | 'native_candidate' | 'owner_hardware';
+  platform: string;
+  arch: string;
+  engineId: string;
+  model: string;
+  draftGenerationMs: number | null;
+  firstVerifiedTokenMs: number;
+  tokensPerSec: number;
+  peakRssBytes: number;
+  gpuMemoryStatus: 'measured' | 'unavailable';
+  peakVramMb: number | null;
+  rollbackCount: number;
+  sharedMemoryCountedOnce: true;
+  noUniversalChipClaim: true;
+}
+
+export interface WorkbenchPhase60BenchmarkSummaryView {
+  ranAt: string;
+  evidenceClass: 'ci_fixture';
+  noUniversalChipClaim: true;
+  sharedMemoryCountedOnce: true;
+  draftRollbackVerified: boolean;
+  crossTenantIsolationVerified: boolean;
+  prefixMismatchVerified: boolean;
+  measuredTuples: WorkbenchPhase60MeasuredTupleView[];
+}
+
+export interface WorkbenchPhase60StatusView {
+  gatewayConnected: boolean;
+  ok: true;
+  schemaVersion: string;
+  observedAt: string;
+  bindHost: string;
+  bindPort: number;
+  loopbackOnly: boolean;
+  lanExposureEnabled: boolean;
+  defaultSpendUsd: number;
+  localOnlyCloudFailover: boolean;
+  noUniversalChipClaim: true;
+  sharedMemoryCountedOnce: true;
+  supportedEngines: WorkbenchPhase60EngineView[];
+  counters: {
+    requestsTotal: number;
+    requestsSucceeded: number;
+    failoversBeforeStream: number;
+    midStreamInterruptionsNoRetry: number;
+    cancelledRequests: number;
+    timeoutsNoRetry: number;
+    rejectedUnsupportedCapabilities: number;
+    rejectedAuthOrScope: number;
+    rejectedLocalOnlyOutages: number;
+  };
+  measuredTuples: WorkbenchPhase60MeasuredTupleView[];
+  unsupportedAdapters: Array<{
+    adapterId: string;
+    engineFamily: string;
+    status: 'unsupported';
+    reason: string;
+  }>;
+  untestedDevices: Array<{
+    deviceLabel: string;
+    status: 'untested';
+    reason: string;
+  }>;
+  lastBenchmark: WorkbenchPhase60BenchmarkSummaryView | null;
+}
+
+export function compositorLabel(status: WorkbenchPhase60StatusView): string {
+  if (!status.gatewayConnected) return 'Gateway disconnected';
+  const enrolled = status.supportedEngines.filter(e => e.authorizationState === 'enrolled_authorized');
+  const healthy = enrolled.filter(e => e.health === 'healthy');
+  const engines = enrolled.map(e => `${e.id} ${e.health}`).join(', ');
+  return `${status.bindHost}:${status.bindPort} · ${healthy.length}/${enrolled.length} healthy${engines ? ' · ' + engines : ''}`;
+}
+
+export async function fetchWorkbenchPhase60Status(): Promise<WorkbenchPhase60StatusView> {
+  return fetchJson<WorkbenchPhase60StatusView>('/api/workbench/phase60/status');
+}
+
+export async function triggerWorkbenchPhase60Discover(): Promise<WorkbenchPhase60StatusView> {
+  return fetchJson<WorkbenchPhase60StatusView>('/api/workbench/phase60/discover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+}
+
+export async function runWorkbenchPhase60TieredBenchmark(): Promise<{
+  ok: true;
+  benchmark: WorkbenchPhase60BenchmarkSummaryView;
+  status: WorkbenchPhase60StatusView;
+}> {
+  return fetchJson('/api/workbench/phase60/benchmark-tiered', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+}

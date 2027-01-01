@@ -36,6 +36,9 @@ pub struct TrayDaemonStatus {
     pub quota_status_label: String,
     #[serde(default)]
     pub gpu_thermal_label: Option<String>,
+    /// Phase 60 (`V9-18`) — Optional Local Inference Compositor telemetry label (`unavailable` when absent).
+    #[serde(default)]
+    pub local_compositor_label: Option<String>,
     #[serde(default)]
     pub observed_at: Option<String>,
     /// Phase 54 (P25) — Optional hideable Quick-Dictate Desktop widget (OFF/hidden by default; VOICE_CANNOT_SIGN).
@@ -59,6 +62,9 @@ pub struct TrayDecisionCockpitInput {
     pub quota_status_label: String,
     #[serde(default)]
     pub gpu_thermal_label: Option<String>,
+    /// Phase 60 (`V9-18`) — Optional Local Inference Compositor telemetry label (`unavailable` when absent).
+    #[serde(default)]
+    pub local_compositor_label: Option<String>,
     #[serde(default)]
     pub observed_at: Option<String>,
 }
@@ -74,6 +80,7 @@ impl Default for TrayDaemonStatus {
             reserved_spend_label: "unavailable".to_string(),
             quota_status_label: "Provider limits: unavailable".to_string(),
             gpu_thermal_label: None,
+            local_compositor_label: None,
             observed_at: None,
             quick_dictate_visible: false,
         }
@@ -122,6 +129,9 @@ impl TrayDaemonState {
             };
             guard.gpu_thermal_label = input
                 .gpu_thermal_label
+                .and_then(|s| if s.trim().is_empty() { None } else { Some(s) });
+            guard.local_compositor_label = input
+                .local_compositor_label
                 .and_then(|s| if s.trim().is_empty() { None } else { Some(s) });
             guard.observed_at = input
                 .observed_at
@@ -209,6 +219,14 @@ pub fn format_gpu_thermal_label(thermal: Option<&str>) -> String {
     }
 }
 
+/// Phase 60 (`V9-18`) — Local Inference Compositor status label (`unavailable` when absent).
+pub fn format_local_compositor_label(compositor: Option<&str>) -> String {
+    match compositor.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(val) => format!("Local compositor: {val}"),
+        None => "Local compositor: unavailable".to_string(),
+    }
+}
+
 /// Phase 54 (P25) — Optional hideable Quick-Dictate tray toggle label (strictly drafts only; VOICE_CANNOT_SIGN).
 pub fn format_quick_dictate_label(visible: bool) -> String {
     if visible {
@@ -225,6 +243,7 @@ pub struct TrayMenu {
     spend: MenuItem<tauri::Wry>,
     quota: MenuItem<tauri::Wry>,
     thermal: MenuItem<tauri::Wry>,
+    local_compositor: MenuItem<tauri::Wry>,
     quick_dictate: MenuItem<tauri::Wry>,
 }
 
@@ -250,6 +269,11 @@ impl TrayMenu {
         let _ = self
             .thermal
             .set_text(format_gpu_thermal_label(status.gpu_thermal_label.as_deref()));
+        let _ = self
+            .local_compositor
+            .set_text(format_local_compositor_label(
+                status.local_compositor_label.as_deref(),
+            ));
         let _ = self
             .quick_dictate
             .set_text(format_quick_dictate_label(status.quick_dictate_visible));
@@ -339,6 +363,13 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         false,
         None::<&str>,
     )?;
+    let local_compositor_item = MenuItem::with_id(
+        app,
+        "local_compositor",
+        format_local_compositor_label(status.local_compositor_label.as_deref()),
+        false,
+        None::<&str>,
+    )?;
     let quick_dictate_item = MenuItem::with_id(
         app,
         "toggle_quick_dictate",
@@ -367,6 +398,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &spend_item,
             &quota_item,
             &thermal_item,
+            &local_compositor_item,
             &quick_dictate_item,
             &autostart_item,
             &wallet_item,
@@ -385,6 +417,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         spend: spend_item,
         quota: quota_item,
         thermal: thermal_item,
+        local_compositor: local_compositor_item,
         quick_dictate: quick_dictate_item,
     });
 
@@ -671,6 +704,7 @@ mod tests {
             reserved_spend_label: "$0.50 (estimated)".to_string(),
             quota_status_label: "Anthropic: stale (reset unavailable)".to_string(),
             gpu_thermal_label: None,
+            local_compositor_label: None,
             observed_at: Some("2026-12-27T12:00:00Z".to_string()),
         });
         assert_eq!(updated.pending_approvals, 2);
@@ -699,5 +733,27 @@ mod tests {
         assert!(shown);
         assert!(format_quick_dictate_label(shown).contains("VOICE_CANNOT_SIGN"));
         assert!(!state.toggle_quick_dictate_visible());
+    }
+
+    #[test]
+    fn local_compositor_tray_label_defaults_unavailable_and_updates() {
+        let state = TrayDaemonState::default();
+        assert_eq!(state.snapshot().local_compositor_label, None);
+        assert_eq!(
+            format_local_compositor_label(None),
+            "Local compositor: unavailable"
+        );
+        assert_eq!(
+            format_local_compositor_label(Some("   ")),
+            "Local compositor: unavailable"
+        );
+        let updated = state.set_decision_cockpit(TrayDecisionCockpitInput {
+            local_compositor_label: Some("127.0.0.1:11435 · 2 enrolled · $0".to_string()),
+            ..TrayDecisionCockpitInput::default()
+        });
+        assert_eq!(
+            format_local_compositor_label(updated.local_compositor_label.as_deref()),
+            "Local compositor: 127.0.0.1:11435 · 2 enrolled · $0"
+        );
     }
 }

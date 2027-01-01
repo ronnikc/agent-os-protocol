@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-os-protocol.com/schemas/phase-60/local-compositor-v1.schema.json",
+  "title": "Agent OS Local Inference Compositor v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "observedAt",
+    "bindHost",
+    "bindPort",
+    "loopbackOnly",
+    "lanExposureEnabled",
+    "noUniversalChipClaim",
+    "sharedMemoryCountedOnce",
+    "counters",
+    "engines",
+    "measuredTuples",
+    "unsupportedAdapters",
+    "untestedDevices"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "local-compositor/v1"
+    },
+    "observedAt": {
+      "type": "string",
+      "minLength": 10
+    },
+    "bindHost": {
+      "type": "string",
+      "minLength": 1
+    },
+    "bindPort": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "loopbackOnly": {
+      "type": "boolean"
+    },
+    "lanExposureEnabled": {
+      "type": "boolean"
+    },
+    "noUniversalChipClaim": {
+      "const": true
+    },
+    "sharedMemoryCountedOnce": {
+      "const": true
+    },
+    "counters": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 0 },
+      "required": ["requestsTotal", "requestsSucceeded", "failoversBeforeStream", "midStreamInterruptionsNoRetry",
+        "cancelledRequests", "timeoutsNoRetry", "rejectedUnsupportedCapabilities", "rejectedAuthOrScope", "rejectedLocalOnlyOutages"]
+    },
+    "engines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "family",
+          "baseUrl",
+          "authorizationState",
+          "health",
+          "models",
+          "capabilities",
+          "prefixKvAdapterStatus"
+        ],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "family": {
+            "type": "string",
+            "enum": ["ollama", "lmstudio", "llamacpp", "vllm", "sglang", "mlx", "unsloth"]
+          },
+          "baseUrl": { "type": "string", "minLength": 1 },
+          "authorizationState": {
+            "type": "string",
+            "enum": ["discovered_untrusted", "enrolled_authorized", "draining", "revoked"]
+          },
+          "health": {
+            "type": "string",
+            "enum": ["healthy", "degraded", "draining", "offline", "unprobed"]
+          },
+          "models": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "capabilities": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "modelIdentity",
+              "streaming",
+              "cancellation",
+              "toolCalls",
+              "structuredOutput",
+              "usageReporting",
+              "unsupportedFields"
+            ],
+            "properties": {
+              "modelIdentity": { "type": "boolean" },
+              "streaming": { "type": "boolean" },
+              "cancellation": { "type": "boolean" },
+              "toolCalls": { "type": "boolean" },
+              "structuredOutput": { "type": "boolean" },
+              "usageReporting": { "type": "boolean" },
+              "unsupportedFields": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          },
+          "prefixKvAdapterStatus": {
+            "type": "string",
+            "enum": ["supported", "exact_prefix_fallback", "unsupported"]
+          },
+          "requestsServed": { "type": "integer", "minimum": 0 },
+          "failures": { "type": "integer", "minimum": 0 },
+          "lastTurn": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["route", "draftGenerationMs", "firstVerifiedTokenMs", "tokensPerSec", "sampledRssBytes"],
+            "properties": {
+              "route": { "enum": ["direct", "verified", "rollback", "draft_unavailable"] },
+              "draftGenerationMs": { "type": ["number", "null"] },
+              "firstVerifiedTokenMs": { "type": "number", "minimum": 0 },
+              "tokensPerSec": { "type": ["number", "null"] },
+              "sampledRssBytes": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "lastLatencyMs": { "type": ["number", "null"] },
+          "lastError": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "measuredTuples": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tupleId",
+          "evidenceClass",
+          "platform",
+          "arch",
+          "engineId",
+          "model",
+          "draftGenerationMs",
+          "firstVerifiedTokenMs",
+          "tokensPerSec",
+          "peakRssBytes",
+          "gpuMemoryStatus",
+          "rollbackCount",
+          "noUniversalChipClaim"
+        ],
+        "properties": {
+          "tupleId": { "type": "string", "minLength": 1 },
+          "evidenceClass": {
+            "type": "string",
+            "enum": ["ci_fixture", "native_candidate", "owner_hardware"]
+          },
+          "platform": { "type": "string" },
+          "arch": { "type": "string" },
+          "engineId": { "type": "string" },
+          "model": { "type": "string" },
+          "draftGenerationMs": { "type": ["number", "null"] },
+          "firstVerifiedTokenMs": { "type": "number", "minimum": 0 },
+          "tokensPerSec": { "type": "number", "minimum": 0 },
+          "peakRssBytes": { "type": "integer", "minimum": 0 },
+          "gpuMemoryStatus": {
+            "type": "string",
+            "enum": ["measured", "unavailable"]
+          },
+          "peakVramMb": { "type": ["number", "null"] },
+          "rollbackCount": { "type": "integer", "minimum": 0 },
+          "sharedMemoryCountedOnce": { "const": true },
+          "noUniversalChipClaim": { "const": true }
+        }
+      }
+    },
+    "unsupportedAdapters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["adapterId", "engineFamily", "status", "reason"],
+        "properties": {
+          "adapterId": { "type": "string" },
+          "engineFamily": { "type": "string" },
+          "status": { "const": "unsupported" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "untestedDevices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["deviceLabel", "status", "reason"],
+        "properties": {
+          "deviceLabel": { "type": "string" },
+          "status": { "const": "untested" },
+          "reason": { "type": "string" }
+        }
+      }
+    }
+  }
+}

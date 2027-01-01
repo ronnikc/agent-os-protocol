@@ -191,6 +191,12 @@ function checkCoverage() {
     return file;
   }
 
+  const compositorGate = readFileSync(suite('phase60'), 'utf8');
+  for (const name of ['serve-local', 'tiered-router', 'compositor-ui']) {
+    const file = 'agent-os/scripts/verify-phase60-' + name + '.ts';
+    assert.ok(compositorGate.includes(file) && existsSync(file), 'Missing Phase 60 regression suite: ' + file);
+  }
+
   // Phase 59 E59-06 carries the previous three releases forward on both platforms.
   for (const name of ['phase56', 'phase57', 'phase58']) suite(name);
   const swarmGate = readFileSync(suite('phase59'), 'utf8');

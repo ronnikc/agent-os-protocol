@@ -47,6 +47,14 @@ export function isSafeLocalBaseUrl(rawUrl: string, allowLan = false): { ok: bool
   return { ok: false, reason: `local provider baseUrl must target loopback (got ${host})` };
 }
 
+// Supply the local-only token solely to the explicitly configured numeric loopback gateway.
+function compositorHeaders(base: string): Record<string, string> {
+  const token = process.env.AGENT_OS_SERVE_LOCAL_TOKEN?.trim();
+  const port = Number(process.env.AGENT_OS_SERVE_LOCAL_PORT ?? 11435);
+  if (!token || !Number.isInteger(port) || port < 1 || port > 65535 || base !== `http://127.0.0.1:${port}/v1`) return {};
+  return { authorization: `Bearer ${token}`, 'x-agent-os-project-policy': 'local_only' };
+}
+
 export interface LocalOfflineProviderOptions {
   id: 'ollama-local' | 'lmstudio-local';
   label: string;
@@ -104,7 +112,7 @@ export class LocalOfflineProvider implements ModelProviderAdapter {
     if (!safe.ok) throw new Error(`${this.id}: ${safe.reason}`);
     return {
       url: `${base}/chat/completions`,
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...compositorHeaders(base) },
     };
   }
 
@@ -143,6 +151,7 @@ export class LocalOfflineProvider implements ModelProviderAdapter {
     const { url, headers } = this.endpoint();
     const res = await this.fetchFn(url, {
       method: 'POST',
+      redirect: 'error',
       headers,
       body: this.buildBody(request, false),
       signal: request.signal,
@@ -202,6 +211,7 @@ export class LocalOfflineProvider implements ModelProviderAdapter {
     const { url, headers } = this.endpoint();
     const res = await this.fetchFn(url, {
       method: 'POST',
+      redirect: 'error',
       headers,
       body: this.buildBody(request, true),
       signal: request.signal,
@@ -216,8 +226,13 @@ export class LocalOfflineProvider implements ModelProviderAdapter {
       if (raw === '[DONE]') break;
       try {
         const chunk = JSON.parse(raw) as {
+          error?: { code?: string };
           choices?: Array<{ delta?: { content?: string }; finish_reason?: string | null }>;
         };
+        if (chunk.error) {
+          yield { type: 'error', content: chunk.error.code ?? 'Local stream failed' };
+          return;
+        }
         const delta = chunk.choices?.[0]?.delta?.content;
         if (delta) {
           fullText += delta;
@@ -283,7 +298,7 @@ export async function discoverLocalModels(opts: {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const res = await fetchFn(url, { signal: ctrl.signal, ...(headers ? { headers } : {}) });
+      const res = await fetchFn(url, { signal: ctrl.signal, redirect: 'error', ...(headers ? { headers } : {}) });
       if (!res.ok) return null;
       return (await res.json()) as Record<string, unknown>;
     } catch {
@@ -297,7 +312,7 @@ export async function discoverLocalModels(opts: {
 
   const [ollamaJson, lmJson, unslothJson] = await Promise.all([
     fetchJsonQuick(`${ollamaRoot}/api/tags`),
-    fetchJsonQuick(`${lmBase}/models`),
+    fetchJsonQuick(`${lmBase}/models`, compositorHeaders(lmBase)),
     fetchJsonQuick(`${unslothRoot}/v1/models`, unslothHeaders),
   ]);
 
