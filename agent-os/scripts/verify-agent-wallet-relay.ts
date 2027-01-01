@@ -234,7 +234,7 @@ try {
     const { access, wallet } = await connected();
     const client = new Client({ name: 'test', version: '1' });
     await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${access}` } } }));
-    assert.deepEqual((await client.listTools()).tools.map((t) => t.name), ['get_budget', 'propose_payment', 'payment_status', 'cancel_proposal']);
+    assert.deepEqual((await client.listTools()).tools.map((t) => t.name), ['get_budget', 'propose_payment', 'pay_x402', 'payment_status', 'cancel_proposal']);
     const sent = await client.callTool({ name: 'propose_payment', arguments: request });
     assert.deepEqual(sent.structuredContent, { op: 'propose_payment', args: request });
     wallet.answer = () => ({ error: 'over_limit' });
@@ -248,7 +248,7 @@ try {
     const modern = (method: string, params: object = {}, headers: Record<string, string> = {}) => post(access, { jsonrpc: '2.0', id: 'a', method, params: { ...params, _meta: meta } }, { 'mcp-protocol-version': '2026-07-28', 'mcp-method': method, ...headers });
     assert.equal((await modern('server/discover')).body.result.resultType, 'complete');
     const list = (await modern('tools/list')).body.result;
-    assert(list.tools.length === 4 && list.ttlMs > 0 && list.cacheScope === 'public');
+    assert(list.tools.length === 5 && list.ttlMs > 0 && list.cacheScope === 'public');
     assert.equal((await modern('tools/call', { name: 'get_budget' }, { 'mcp-name': 'get_budget' })).body.result.isError, false);
     for (const [r, status, code] of [
       [await modern('tools/call', { name: 'get_budget' }, { 'mcp-name': 'propose_payment' }), 400, -32020],
