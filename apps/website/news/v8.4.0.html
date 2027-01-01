@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <title>Agent OS Protocol v8.4.0: Declarative Swarm Protocols, Peer-to-Peer Message Bus &amp; Adversarial Debate | Agent OS Protocol</title>
+  <meta name="description" content="v8.4.0 ships Phase 59 (&quot;Declarative Swarm Protocols, Peer-to-Peer Message Bus &amp; Adversarial Debate&quot;) plus Concordium Agent Wallet 2.12.2.9-2.12.2.12 &amp;…">
+  <link rel="canonical" href="https://agent-os-protocol.com/news/v8.4.0.html">
+  <link rel="alternate" type="application/rss+xml" title="Agent OS Protocol — Release News" href="https://agent-os-protocol.com/news/rss.xml">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://agent-os-protocol.com/news/v8.4.0.html">
+  <meta property="og:title" content="Agent OS Protocol v8.4.0: Declarative Swarm Protocols, Peer-to-Peer Message Bus &amp; Adversarial…">
+  <meta property="og:description" content="v8.4.0 ships Phase 59 (&quot;Declarative Swarm Protocols, Peer-to-Peer Message Bus &amp; Adversarial Debate&quot;) plus Concordium Agent Wallet 2.12.2.9-2.12.2.12 &amp;…">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
+  <meta property="article:published_time" content="2027-01-01T12:00:00Z">
+  <meta property="article:modified_time" content="2027-01-01T12:00:00Z">
+  <meta property="article:author" content="https://agent-os-protocol.com/">
+  <meta property="article:section" content="Releases">
+  <meta property="article:tag" content="v8.4.0">
+  <meta property="article:tag" content="Minor Release">
+  <meta property="article:tag" content="Phase 59">
+  <meta property="article:tag" content="Swarm Protocols">
+  <meta property="article:tag" content="Message Bus">
+  <meta property="article:tag" content="Adversarial Debate">
+  <meta property="article:tag" content="Peer-to-Peer Mesh">
+  <meta property="article:tag" content="Verified Consensus">
+  <meta property="article:tag" content="Concordium Agent Wallet">
+  <meta property="article:tag" content="x402">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
+  <meta name="twitter:title" content="Agent OS Protocol v8.4.0: Declarative Swarm Protocols, Peer-to-Peer Message Bus &amp; Adversarial…">
+  <meta name="twitter:description" content="v8.4.0 ships Phase 59 (&quot;Declarative Swarm Protocols, Peer-to-Peer Message Bus &amp; Adversarial Debate&quot;) plus Concordium Agent Wallet 2.12.2.9-2.12.2.12 &amp;…">
+  <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta name="twitter:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/site-shell.css?v=8.0.2">
+  <link rel="stylesheet" href="/verify/verifier.css">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "mainEntityOfPage": {
+    "@type": "WebPage",
+    "@id": "https://agent-os-protocol.com/news/v8.4.0.html"
+  },
+  "headline": "Agent OS Protocol v8.4.0: Declarative Swarm Protocols, Peer-to-Peer Message Bus & Adversarial Debate",
+  "description": "v8.4.0 ships Phase 59 (\"Declarative Swarm Protocols, Peer-to-Peer Message Bus & Adversarial Debate\") plus Concordium Agent Wallet 2.12.2.9-2.12.2.12 & Base Sepolia USDC x402 relay support: coordinate agents over a budgeted, recipient-checked Swarm Message Bus (direct messages, scoped boards, 8-dimension caps including metadata bytes, multi-handle locking, write-failure rollback, and interrupted paid-call fencing); define Hierarchical, Peer-to-Peer Mesh, Adversarial Debate, and Self-Organizing Market swarms in strict data-only YAML (swarm-protocol/v1) with Ed25519-verified consensus, explicit quorum/tie/timeout/dissent handling, and complete non-widening mid-flight topology switches; and inspect all three coordination protocols side-by-side offline at /proof-pack/swarm-protocol-replay.html.",
+  "image": {
+    "@type": "ImageObject",
+    "url": "https://agent-os-protocol.com/images/og-card.jpg",
+    "width": 1200,
+    "height": 630
+  },
+  "datePublished": "2027-01-01T12:00:00Z",
+  "dateModified": "2027-01-01T12:00:00Z",
+  "url": "https://agent-os-protocol.com/news/v8.4.0.html",
+  "author": {
+    "@type": "Organization",
+    "name": "Agent OS Protocol / R Digital",
+    "url": "https://agent-os-protocol.com"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "R Digital",
+    "url": "https://r-digital.tech/"
+  },
+  "keywords": "v8.4.0, Minor Release, Phase 59, Swarm Protocols, Message Bus, Adversarial Debate, Peer-to-Peer Mesh, Verified Consensus, Concordium Agent Wallet, x402"
+}
+  </script>
+</head>
+<body>
+  <a class="p38-skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="p41-site-header">
+    <div class="p41-header-inner">
+      <a class="p41-brand" href="/">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+          <defs>
+            <linearGradient id="p41-g1" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+            <linearGradient id="p41-g2" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+            <linearGradient id="p41-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+            <linearGradient id="p41-g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+          </defs>
+          <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#p41-g4)"/>
+          <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#p41-g1)"/>
+          <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#p41-g2)"/>
+          <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#p41-g3)"/>
+          <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#p41-g2)"/>
+          <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#p41-g1)"/>
+          <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+        </svg>
+        <span class="p41-brand-text">Agent OS Protocol</span>
+      </a>
+      <nav class="p41-nav" aria-label="Primary navigation">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a>
+        <a href="/launch/">Create</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/resources/">Resources</a>
+        <a href="/news/">News</a>
+      </nav>
+      <div class="p41-header-actions">
+        <a class="p41-github-link" href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub <span class="sr-only">(opens in a new tab)</span></a>
+        <a class="p41-download-link" href="/download/">Download</a>
+        <button id="p41-site-menu-btn" type="button" class="p41-menu-btn" aria-haspopup="dialog" aria-controls="p41-site-menu-dialog" aria-expanded="false">Site menu</button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="p41-site-menu-dialog" class="p41-menu-dialog" aria-labelledby="p41-menu-title">
+    <div class="p41-menu-dialog-inner">
+      <div class="p41-menu-head">
+        <h2 id="p41-menu-title">Site menu</h2>
+        <button type="button" class="p41-menu-close" data-p41-menu-close>Close</button>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Primary destinations</p>
+        <ul class="p41-menu-list">
+          <li><a href="/">Home</a></li>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/catalog/">Catalog</a></li>
+          <li><a href="/quickstart/">Quickstart</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
+          <li><a href="/launch/">Create</a></li>
+          <li><a href="/services/">Services</a></li>
+          <li><a href="/marketplace/">Marketplace</a></li>
+          <li><a href="/resources/">Resources</a></li>
+          <li><a href="/download/">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Trust, Wallet &amp; News</p>
+        <ul class="p41-menu-list">
+          <li><a href="/trust/">Trust &amp; Evidence</a></li>
+          <li><a href="/verify/">Offline Verifier</a></li>
+          <li><a href="/wallet/">Agent Wallet</a></li>
+          <li><a href="/news/">Release News</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer">Guest Panel</a></li>
+          <li><a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <main id="main-content" class="p41-page">
+    <nav class="p41-breadcrumbs" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <a href="/news/">News</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">v8.4.0</span>
+    </nav>
+
+    <article class="p41-release-hero">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">v8.4.0</span>
+        <span class="p41-tag">Phase 59 · Minor Release</span>
+        <time class="p41-tag" datetime="2027-01-01">January 1, 2027</time>
+        <span class="p41-tag">4 min read</span>
+      </div>
+      <h1 class="p38-h1">Agent OS Protocol v8.4.0: Declarative Swarm Protocols, Peer-to-Peer Message Bus &amp; Adversarial Debate</h1>
+      <p class="p41-release-lead">v8.4.0 ships Phase 59 (&quot;Declarative Swarm Protocols, Peer-to-Peer Message Bus &amp; Adversarial Debate&quot;) plus Concordium Agent Wallet 2.12.2.9-2.12.2.12 &amp; Base Sepolia USDC x402 relay support: coordinate agents over a budgeted, recipient-checked Swarm Message Bus (direct messages, scoped boards, 8-dimension caps including metadata bytes, multi-handle locking, write-failure rollback, and interrupted paid-call fencing); define Hierarchical, Peer-to-Peer Mesh, Adversarial Debate, and Self-Organizing Market swarms in strict data-only YAML (swarm-protocol/v1) with Ed25519-verified consensus, explicit quorum/tie/timeout/dissent handling, and complete non-widening mid-flight topology switches; and inspect all three coordination protocols side-by-side offline at /proof-pack/swarm-protocol-replay.html.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download v8.4.0 Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v8.4.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags" role="group" aria-label="Browse related release notes by tag">
+        <a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=v8.4.0">v8.4.0</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Minor%20Release">Minor Release</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Phase%2059">Phase 59</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Swarm%20Protocols">Swarm Protocols</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Message%20Bus">Message Bus</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Adversarial%20Debate">Adversarial Debate</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Peer-to-Peer%20Mesh">Peer-to-Peer Mesh</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Verified%20Consensus">Verified Consensus</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Concordium%20Agent%20Wallet">Concordium Agent Wallet</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=x402">x402</a>
+      </div>
+    </article>
+
+    <section class="p41-card p41-release-why p41-section-gap">
+      <h2 class="p38-h2">Why It Matters</h2>
+      <p>Not every task fits a single hub-and-spoke coordinator: architectural reviews benefit from structured adversarial debate with a neutral judge, while bounded peer-to-peer meshes surface conflicts faster than serial handoffs. v8.4.0 turns multi-agent topology into an audited, strictly budgeted protocol specification so teams can compare coordination strategies empirically without risking infinite chatter loops, silent authority widening, or unverified self-votes.</p>
+    </section>
+
+    <section class="p41-section-gap">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v8.4.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
+            <h3 class="p38-h3">Budgeted, Recipient-Checked Swarm Message Bus (V9-16, #929, #935)</h3>
+            <p>Ships packages/protocol-core/src/swarm-message-bus.ts enforcing per-sender/per-recipient ACLs (private DMs, scoped boards, live ACL rechecks on delivery and replay), all 8 budget dimensions (messages, rounds, bytes including metadata bytes, tokens, spend, wall-clock duration, and fan-out), multi-handle lock refresh with write-failure rollback, commit-before-ack idempotency (409 conflict on divergent retries), interrupted paid-call reconciliation fencing (409 RESERVATION_RECONCILIATION_REQUIRED), and out-of-checkout HMAC tamper plus symlink/hardlink refusal.</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
+            <h3 class="p38-h3">Declarative 4-Topology Swarm Protocols, Verified Consensus &amp; Safe Switches (V9-17, #930, #935)</h3>
+            <p>Ships packages/protocol-core/src/swarm-protocols.ts and docs/phase-59/swarm-protocol-v1.schema.json with a bounded data-only YAML parser rejecting unknown fields, duplicate keys, anchors, aliases, and custom tags. Executes real Hierarchical, Peer-to-Peer Mesh, Adversarial Debate, and Self-Organizing Market runners over SwarmMessageBus with Ed25519-verified votes refusing forged, self, author-alias, replayed, stale, expired, and conflicted-judge votes, explicit quorum/tie/timeout/dissent outcomes, complete non-widening mid-flight topology switches preserving prior budgets and deadlines, and Desktop plus Hosted SQLite WAL v3/v4 routes with operator-configured durable storage.</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
+            <h3 class="p38-h3">Protocol Picker, Live Message-Flow &amp; Offline 3-Protocol Comparison Replay (V9-17, #931, #935)</h3>
+            <p>Try the deterministic zero-network 3-protocol comparison offline at /proof-pack/swarm-protocol-replay.html (strict connect-src none CSP, zero outbound calls, zero inline styles, matching real engine comparison outputs) alongside the Desktop Workbench Protocol Picker (?view=flow) and Hosted Panel Guest/Manager controls verified via real Chrome CDP at 1440x900 and 390x844 (0px overflow, 0 CSP/console errors), with npm run verify-phase59 wired at the front of verify-all.</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
+            <h3 class="p38-h3">Concordium Agent Wallet 2.12.2.9-2.12.2.12 &amp; Multi-Network x402 Relay (#927, #932-#934, #936)</h3>
+            <p>Ships Concordium Agent Wallet builds through 2.12.2.12 (passcode pause recovery, distinct owner vs agent account separation, environment-first setup prompt, outside-tester Codex-on-Mac milestone) and extends apps/agent-wallet-relay/ plus the x402 test service to pay across every wallet-supported network including USDC on Base Sepolia.</p>
+          </article>
+      </div>
+    </section>
+
+    <section class="p41-card p41-release-disclosures p41-section-gap" aria-labelledby="release-disclosures-title">
+      <h2 id="release-disclosures-title" class="p38-h2">Release Scope &amp; Honest Disclosures</h2>
+      <ul class="p41-release-disclosure-list">
+        <li><strong>Honest six-class evidence boundaries &amp; Astra independent review:</strong> Phase 59 PRs #928-#931 and Astra independent review &amp; remediation PR #935 (7cf5295e, Verify 53109009257, merged at 922660c0) passed all Ubuntu and Windows verify-all, Rust, PostgreSQL 16 governance, Chromium CDP (1440x900 &amp; 390x844), and security audit checks. Durable restart recovery requires operator-configured private storage and independent keys; default runtime storage remains ephemeral per process. The standalone /proof-pack/swarm-protocol-replay.html replay is synthetic and matches deterministic engine metrics without live LLM calls. Release-specific verification runs on release/v8.4.0, with post-tag SDK/installer publication and download manifest sync tracked separately per RELEASING.md.</li>
+        <li><strong>Separate tracks preserved (V9-24):</strong> SignPath Foundation declined Windows OSS signing (no reapplication pending); Windows Authenticode publisher certificate, Apple Developer Program notarization, production Tauri updater signing, Microsoft Store MSIX, live external provider trials, live physical multi-machine execution, physical AMD Ryzen AI Max+ 392 / Radeon 8060S checks (O1-O8), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restrictions, locked Phase 38-42 docs, and Draft PRs #647 &amp; #781 remain separate tracks.</li>
+      </ul>
+    </section>
+
+    <section class="p41-card p41-section-gap">
+      <h2 class="p38-h2">Verify &amp; Explore</h2>
+      <p>Every capability in <strong>v8.4.0</strong> is backed by automated deterministic verification gates:</p>
+      <pre class="p41-pre"><code>npm run verify-phase59 &amp;&amp; npm run verify-ui &amp;&amp; npm run verify-release-workflows &amp;&amp; npm run verify-all</code></pre>
+      <div class="p41-cta-row">
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v8.4.0" class="p41-btn-primary" target="_blank" rel="noopener noreferrer">View GitHub Release v8.4.0</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/CHANGELOG.md" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Full Changelog</a>
+        <a href="/news/" class="p41-btn-secondary">← All Release News</a>
+      </div>
+    </section>
+
+    <nav class="p41-cta-row" aria-label="Release navigation">
+      <a class="p41-btn-secondary" href="/news/v8.3.0.html">← Previous: v8.3.0</a>
+    </nav>
+  </main>
+
+  <footer class="p41-site-footer">
+    <div class="p41-footer-inner">
+      <nav class="p41-footer-nav" aria-label="Project resources">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog (315)</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="/download/">Download</a>
+        <a href="/launch/">Create Agent</a>
+        <a href="/wallet/">Agent Wallet</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/trust/">Trust &amp; Evidence</a>
+        <a href="/verify/">Verify Proof</a>
+        <a href="/news/">News</a>
+        <a href="/news/rss.xml">RSS Feed</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-footer-meta">
+        <div>
+          <p>Agent OS Protocol is open source under the Apache License 2.0. Release announcements document shipped versions separately from engineering plans.</p>
+          <p>Copyright © 2026 R Digital. All rights reserved.</p>
+        </div>
+        <a class="p41-footer-credit" href="https://r-digital.tech/" target="_blank" rel="noopener noreferrer">
+          <img src="/images/r-digital-logo.svg" alt="" width="24" height="24">
+          <span>Powered by R Digital</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/shared/site-shell.js"></script>
+</body>
+</html>

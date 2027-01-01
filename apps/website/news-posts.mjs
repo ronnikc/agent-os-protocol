@@ -9,6 +9,49 @@
 
 export const NEWS_POSTS = [
   {
+    version: '8.4.0',
+    slug: 'v8.4.0',
+    date: '2027-01-01',
+    phase: 'Phase 59 · Minor Release',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v8.4.0: Declarative Swarm Protocols, Peer-to-Peer Message Bus & Adversarial Debate',
+    summary:
+      'v8.4.0 ships Phase 59 ("Declarative Swarm Protocols, Peer-to-Peer Message Bus & Adversarial Debate") plus Concordium Agent Wallet 2.12.2.9-2.12.2.12 & Base Sepolia USDC x402 relay support: coordinate agents over a budgeted, recipient-checked Swarm Message Bus (direct messages, scoped boards, 8-dimension caps including metadata bytes, multi-handle locking, write-failure rollback, and interrupted paid-call fencing); define Hierarchical, Peer-to-Peer Mesh, Adversarial Debate, and Self-Organizing Market swarms in strict data-only YAML (swarm-protocol/v1) with Ed25519-verified consensus, explicit quorum/tie/timeout/dissent handling, and complete non-widening mid-flight topology switches; and inspect all three coordination protocols side-by-side offline at /proof-pack/swarm-protocol-replay.html.',
+    whyItMatters:
+      'Not every task fits a single hub-and-spoke coordinator: architectural reviews benefit from structured adversarial debate with a neutral judge, while bounded peer-to-peer meshes surface conflicts faster than serial handoffs. v8.4.0 turns multi-agent topology into an audited, strictly budgeted protocol specification so teams can compare coordination strategies empirically without risking infinite chatter loops, silent authority widening, or unverified self-votes.',
+    highlights: [
+      {
+        title: 'Budgeted, Recipient-Checked Swarm Message Bus (V9-16, #929, #935)',
+        body: 'Ships packages/protocol-core/src/swarm-message-bus.ts enforcing per-sender/per-recipient ACLs (private DMs, scoped boards, live ACL rechecks on delivery and replay), all 8 budget dimensions (messages, rounds, bytes including metadata bytes, tokens, spend, wall-clock duration, and fan-out), multi-handle lock refresh with write-failure rollback, commit-before-ack idempotency (409 conflict on divergent retries), interrupted paid-call reconciliation fencing (409 RESERVATION_RECONCILIATION_REQUIRED), and out-of-checkout HMAC tamper plus symlink/hardlink refusal.',
+      },
+      {
+        title: 'Declarative 4-Topology Swarm Protocols, Verified Consensus & Safe Switches (V9-17, #930, #935)',
+        body: 'Ships packages/protocol-core/src/swarm-protocols.ts and docs/phase-59/swarm-protocol-v1.schema.json with a bounded data-only YAML parser rejecting unknown fields, duplicate keys, anchors, aliases, and custom tags. Executes real Hierarchical, Peer-to-Peer Mesh, Adversarial Debate, and Self-Organizing Market runners over SwarmMessageBus with Ed25519-verified votes refusing forged, self, author-alias, replayed, stale, expired, and conflicted-judge votes, explicit quorum/tie/timeout/dissent outcomes, complete non-widening mid-flight topology switches preserving prior budgets and deadlines, and Desktop plus Hosted SQLite WAL v3/v4 routes with operator-configured durable storage.',
+      },
+      {
+        title: 'Protocol Picker, Live Message-Flow & Offline 3-Protocol Comparison Replay (V9-17, #931, #935)',
+        body: 'Try the deterministic zero-network 3-protocol comparison offline at /proof-pack/swarm-protocol-replay.html (strict connect-src none CSP, zero outbound calls, zero inline styles, matching real engine comparison outputs) alongside the Desktop Workbench Protocol Picker (?view=flow) and Hosted Panel Guest/Manager controls verified via real Chrome CDP at 1440x900 and 390x844 (0px overflow, 0 CSP/console errors), with npm run verify-phase59 wired at the front of verify-all.',
+      },
+      {
+        title: 'Concordium Agent Wallet 2.12.2.9-2.12.2.12 & Multi-Network x402 Relay (#927, #932-#934, #936)',
+        body: 'Ships Concordium Agent Wallet builds through 2.12.2.12 (passcode pause recovery, distinct owner vs agent account separation, environment-first setup prompt, outside-tester Codex-on-Mac milestone) and extends apps/agent-wallet-relay/ plus the x402 test service to pay across every wallet-supported network including USDC on Base Sepolia.',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Honest six-class evidence boundaries & Astra independent review',
+        text: 'Phase 59 PRs #928-#931 and Astra independent review & remediation PR #935 (7cf5295e, Verify 53109009257, merged at 922660c0) passed all Ubuntu and Windows verify-all, Rust, PostgreSQL 16 governance, Chromium CDP (1440x900 & 390x844), and security audit checks. Durable restart recovery requires operator-configured private storage and independent keys; default runtime storage remains ephemeral per process. The standalone /proof-pack/swarm-protocol-replay.html replay is synthetic and matches deterministic engine metrics without live LLM calls. Release-specific verification runs on release/v8.4.0, with post-tag SDK/installer publication and download manifest sync tracked separately per RELEASING.md.',
+      },
+      {
+        label: 'Separate tracks preserved (V9-24)',
+        text: 'SignPath Foundation declined Windows OSS signing (no reapplication pending); Windows Authenticode publisher certificate, Apple Developer Program notarization, production Tauri updater signing, Microsoft Store MSIX, live external provider trials, live physical multi-machine execution, physical AMD Ryzen AI Max+ 392 / Radeon 8060S checks (O1-O8), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restrictions, locked Phase 38-42 docs, and Draft PRs #647 & #781 remain separate tracks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase59 && npm run verify-ui && npm run verify-release-workflows && npm run verify-all',
+    tags: ['v8.4.0', 'Minor Release', 'Phase 59', 'Swarm Protocols', 'Message Bus', 'Adversarial Debate', 'Peer-to-Peer Mesh', 'Verified Consensus', 'Concordium Agent Wallet', 'x402'],
+  },
+  {
     version: '8.3.0',
     slug: 'v8.3.0',
     date: '2027-01-01',

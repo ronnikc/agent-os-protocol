@@ -8,6 +8,23 @@
     <language>en-us</language>
     <lastBuildDate>Fri, 01 Jan 2027 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v8.4.0: Declarative Swarm Protocols, Peer-to-Peer Message Bus &amp; Adversarial Debate</title>
+      <link>https://agent-os-protocol.com/news/v8.4.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v8.4.0.html</guid>
+      <pubDate>Fri, 01 Jan 2027 12:00:00 GMT</pubDate>
+      <description>v8.4.0 ships Phase 59 (&quot;Declarative Swarm Protocols, Peer-to-Peer Message Bus &amp; Adversarial Debate&quot;) plus Concordium Agent Wallet 2.12.2.9-2.12.2.12 &amp; Base Sepolia USDC x402 relay support: coordinate agents over a budgeted, recipient-checked Swarm Message Bus (direct messages, scoped boards, 8-dimension caps including metadata bytes, multi-handle locking, write-failure rollback, and interrupted paid-call fencing); define Hierarchical, Peer-to-Peer Mesh, Adversarial Debate, and Self-Organizing Market swarms in strict data-only YAML (swarm-protocol/v1) with Ed25519-verified consensus, explicit quorum/tie/timeout/dissent handling, and complete non-widening mid-flight topology switches; and inspect all three coordination protocols side-by-side offline at /proof-pack/swarm-protocol-replay.html. Not every task fits a single hub-and-spoke coordinator: architectural reviews benefit from structured adversarial debate with a neutral judge, while bounded peer-to-peer meshes surface conflicts faster than serial handoffs. v8.4.0 turns multi-agent topology into an audited, strictly budgeted protocol specification so teams can compare coordination strategies empirically without risking infinite chatter loops, silent authority widening, or unverified self-votes.</description>
+      <category>v8.4.0</category>
+      <category>Minor Release</category>
+      <category>Phase 59</category>
+      <category>Swarm Protocols</category>
+      <category>Message Bus</category>
+      <category>Adversarial Debate</category>
+      <category>Peer-to-Peer Mesh</category>
+      <category>Verified Consensus</category>
+      <category>Concordium Agent Wallet</category>
+      <category>x402</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v8.3.0: Elastic Actor Hibernation, Snapshot Migration &amp; Worker-Slot Multiplexing</title>
       <link>https://agent-os-protocol.com/news/v8.3.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v8.3.0.html</guid>
