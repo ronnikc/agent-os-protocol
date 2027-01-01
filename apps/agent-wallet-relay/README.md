@@ -8,7 +8,7 @@ agent app ──HTTPS, MCP, OAuth──▶ relay ◀──WebSocket, opened by t
 ```
 
 The relay passes messages on. The keys, the limits and the payment history stay in the wallet, and the wallet checks each
-request itself. The owner approves each payment there, or allows automatic payments to named accounts within limits.
+request itself. The owner approves each payment there, or allows automatic payments within limits.
 
 **Status:** a public test relay runs at `https://relay.agent-os-protocol.com` (MCP address: `https://relay.agent-os-protocol.com/mcp`).
 It serves Testnet and Mainnet. Real payments have been tested on Testnet only, with Claude Code and a scripted client. Claude and
