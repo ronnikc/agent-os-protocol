@@ -158,7 +158,6 @@ try {
     assert.equal(r.status, 402);
     const [offer] = unwrap(r.headers.get('payment-required')).accepts;
     assert.deepEqual([offer.network, offer.asset, offer.amount, offer.scheme], ['eip155:84532', '0x036CbD53842c5426634e7929541eC2318f3dCF7e', '10000', 'exact']);
-    assert.equal((await get(`${TESTERS_PATH}?network=base-sepolia`)).status, 400);
   });
   await check('a payment for another offer never reaches the facilitator', async () => {
     for (const bad of ['', 'x', 'bnVsbA==', signed(p => { p.accepted.amount = '1'; }), signed(p => { p.payload.authorization.value = '1'; }), signed(p => { p.payload.authorization.to = from; }),
@@ -216,7 +215,9 @@ try {
     assert.equal((await get(path, payment(p => { p.payload.transaction = 'B'.repeat(400); }))).status, 402);
   });
   await check('real USDC is offered only where an account to pay to is set', async () => {
-    for (const name of ['base', 'solana', 'constructor']) assert.equal((await get(`${X402_PATH}?network=${name}`)).status, 400, name);
+    for (const name of ['solana', 'constructor']) assert.equal((await get(`${X402_PATH}?network=${name}`)).status, 400, name);
+    const [real] = (await get(`${X402_PATH}?network=base`)).body.accepts;
+    assert.deepEqual([real.network, real.payTo, real.amount], ['eip155:8453', '0x9B99703Ec8AF274074B69C8350E8A397498f6222', '10000']);
     const shops = usdcShops({ base: USDC_OFFER.payTo, solana: 'FoaqgUeTSLicJyYDGjHgaJi2YgRFTw8PGCfE42zfDeNk' });
     assert.deepEqual([shops.base!.offer.asset, shops.base!.offer.extra.name], ['0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', 'USD Coin']);
     assert.equal(shops.solana!.offer.asset, 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v');
@@ -261,13 +262,52 @@ try {
       assert.deepEqual([c.sub, c.iss, c.uris, c.exp - c.nbf], ['key-1', 'cdp', ['POST api.cdp.coinbase.com/platform/v2/x402/settle'], 120]);
     }
   });
+  await check('the list of USDC payments counts the price only, survives a restart, and reads no block twice', async () => {
+    const shop = usdcShops().base!.offer;
+    const word = (address: string) => `0x${address.slice(2).toLowerCase().padStart(64, '0')}`;
+    let head = 78_055_000 + 60_000;
+    const row = (block: number, amount: number, sender: string, hash: string) => ({ topics: ['', word(sender), word(shop.payTo)], data: `0x${amount.toString(16).padStart(64, '0')}`, blockNumber: `0x${block.toString(16)}`, blockTimestamp: '0x6b378883', transactionHash: `0x${hash.repeat(64)}`, logIndex: '0x0' });
+    const rows = [row(78_055_100, 10_000, from, 'a'), row(78_055_200, 14_054_870, from, 'b'), row(head - 5, 10_000, shop.asset, 'c')];
+    const reads: number[][] = [];
+    let down = false;
+    const fetcher = (async (_: string, init: RequestInit) => {
+      const { method, params } = JSON.parse(String(init.body));
+      if (down) throw new Error('offline');
+      if (method === 'eth_blockNumber') return new Response(JSON.stringify({ result: `0x${head.toString(16)}` }));
+      assert.deepEqual([params[0].address, params[0].topics[2]], [shop.asset, word(shop.payTo)]);
+      const [first, last] = [Number(params[0].fromBlock), Number(params[0].toBlock)];
+      reads.push([first, last]);
+      return new Response(JSON.stringify({ result: rows.filter(r => Number(r.blockNumber) >= first && Number(r.blockNumber) <= last) }));
+    }) as unknown as typeof fetch;
+    const folder = mkdtempSync(join(tmpdir(), 'testers-'));
+    const open = async () => {
+      const own = createServer((req, res) => void createAgentWalletX402({ fetch: fetcher, now: () => clock, ledger: join(folder, 'deep', 'list.json') })(req, res));
+      await new Promise<void>(done => own.listen(0, '127.0.0.1', done));
+      const r = await fetch(`http://127.0.0.1:${(own.address() as AddressInfo).port}${TESTERS_PATH}?network=base`);
+      own.close();
+      return { status: r.status, body: await r.json() as any };
+    };
+    const first = await open();
+    assert.deepEqual([first.body.payments, first.body.accounts, first.body.currency, first.body.latest[1].account], [2, 2, 'USDC', '0x1111…1111']);
+    assert.equal(first.body.latest[1].url, `https://basescan.org/tx/0x${'a'.repeat(64)}`);
+    assert.deepEqual(reads, [[78_055_000, 78_103_999], [78_104_000, head]]);
+    // The newest block was replaced, and the website restarted.
+    reads.length = 0;
+    rows.pop();
+    head += 100;
+    assert.equal((await open()).body.payments, 1);
+    assert.deepEqual(reads, [[head - 150, head]]);
+    down = true;
+    assert.equal((await open()).status, 503);
+    rmSync(folder, { recursive: true });
+  });
   await check('chain lookups are limited per minute', async () => {
     clock += 60_000;
     let last = 0;
     for (let i = 0; i < 121; i++) last = (await get(X402_PATH, { orderId, txHash: hash })).status;
     assert.equal(last, 503);
   });
-  console.log(`Agent Wallet x402 service: ${passed}/18 checks passed`);
+  console.log(`Agent Wallet x402 service: ${passed}/19 checks passed`);
 } finally {
   server.close();
 }

@@ -7,7 +7,7 @@ import { createReadStream, readFileSync, existsSync, statSync } from 'node:fs';
 import { join, dirname, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { createAgentWalletX402 } from './agent-wallet-x402.ts';
+import { createAgentWalletX402, ledgerFile } from './agent-wallet-x402.ts';
 
 const PORT = Number(process.env.AGENT_OS_WEBSITE_PORT) || 4802;
 const LOBBY_UPSTREAM_ORIGIN = String(process.env.AGENT_OS_LOBBY_ORIGIN || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
@@ -100,7 +100,7 @@ function getCachedWebsiteFile(filePath: string, ext: string): CachedWebsiteFile 
   return entry;
 }
 
-const agentWalletX402 = createAgentWalletX402();
+const agentWalletX402 = createAgentWalletX402({ ledger: ledgerFile });
 
 const server = createServer((req, res) => {
   if (agentWalletX402(req, res)) return;
