@@ -118,7 +118,7 @@
       <div>
         <p class="p41-menu-group-label">Trust, Proof Pack &amp; Wallet</p>
         <ul class="p41-menu-list">
-          <li><a href="/proof-pack/" aria-current="page">v8.2.0 Proof Pack</a></li>
+          <li><a href="/proof-pack/" aria-current="page">v8.3.0 Proof Pack</a></li>
           <li><a href="/trust/">Trust &amp; Evidence</a></li>
           <li><a href="/verify/">Offline Verifier</a></li>
           <li><a href="/mainnet-proof/">Mainnet Proof Pilot</a></li>
@@ -136,13 +136,13 @@
       <span aria-hidden="true">/</span>
       <a href="/trust/">Trust &amp; Evidence</a>
       <span aria-hidden="true">/</span>
-      <span aria-current="page">v8.2.0 Proof Pack</span>
+      <span aria-current="page">v8.3.0 Proof Pack</span>
     </nav>
 
     <section class="p41-page-hero">
       <div class="p41-meta-row">
-        <span class="p41-tag mint">Latest Release: v8.2.0</span>
-        <span class="p41-tag">Phase 47–57 Verified Evidence (#905–#913)</span>
+        <span class="p41-tag mint">Latest Release: v8.3.0</span>
+        <span class="p41-tag">Phase 47–58 Verified Evidence (#916–#922)</span>
         <span class="p41-tag">Apache-2.0 · Browse only · $0 Default</span>
       </div>
       <h1 class="p38-h1">Public Proof Pack</h1>
@@ -223,6 +223,10 @@
 01:07:09 (UTC+7) — Late Windows timeout on earlier revision d07ea7e4 (+94s after reviewed pass)
 01:27:28 (UTC+7) — Windows passed on merged revision e567cd8f
 01:30:10 (UTC+7) — Deployment finished — awaiting live probe per service</pre>
+      <div class="p41-section-gap">
+        <h3 class="p38-h3">Phase 58 (v8.3.0) Elastic Actor Hibernation, Snapshot Migration &amp; Worker-Slot Multiplexing (<a href="/proof-pack/fleet-handoff-replay.html">Zero-Network 100/20 Fleet Replay</a>)</h3>
+        <p class="p38-muted">Verified across implementation PRs <code>#916</code>–<code>#919</code> and Astra independent review &amp; remediation PR <code>#920</code> (merged at <code>c95f61d2</code>, tree <code>6cfff81e</code>, preserved after <code>#921</code> @ <code>a0e32657</code>; Deploy sites <code>53060739469</code> &amp; <code>53064471727</code> 8/8 across Ubuntu — executing real confined Linux <code>bwrap</code> slots — and Windows <code>verify-all</code>, Audits 5/5, 4-process local restart recovery checks, plus live <code>/health</code>, 15/15 read-only lobby probes, and all 12 frames of public <code>/proof-pack/fleet-handoff-replay.html</code> at <code>1440×900</code> and <code>390×844</code> with <code>0px</code> overflow &amp; <code>0</code> CSP/console errors): seals paused/waiting actor workspace deltas, ordered byte/row SHA-256 manifests, deletions, thread cursors, pending gates, and unresolved external attempts inside signed <code>AES-256-GCM</code> + <code>Ed25519</code> bundles (catching swapped files with <code>409 SNAPSHOT_ARTIFACT_MISMATCH</code>, refusing secrets/grants/links/collisions, blocking <code>local_only</code> remote offload with <code>0</code> bytes, and authenticating checkpoints on restart); multiplexes real <code>20</code> actors on a hard <code>4</code>-slot ceiling across Desktop, Hosted SQLite WAL v3/v4, and Linux <code>bwrap</code> slots (fencing stale leases <code>409 WORK_UNIT_FENCED</code> before writing artifacts, canary-verifying workspace zeroization and quarantining cleanup faults <code>500 SLOT_CLEANUP_FAILED</code>, reserving capacity across async wakes with atomic CAS <code>409 HIBERNATION_ALREADY_CLAIMED</code>, and binding remote workers to the live machine registry); and ships the bundled <code>connect-src 'none'</code> <code>100</code>-actor / <code>20</code>-worker replay at <a href="/proof-pack/fleet-handoff-replay.html">/proof-pack/fleet-handoff-replay.html</a> explicitly labeled <code>offline_synthetic_replay</code> and <code>capacitySharingOnly: true</code> (never claiming 5x single-task speedup). Durable restart recovery requires operator-configured private storage and independent keys; parallel signing tracks, live physical multi-machine runs, and physical AMD hardware checks (<code>V9-24</code>, <code>O1</code>–<code>O8</code>) remain honestly <code>Pending</code>. Command: <code>npm run verify-phase58</code>.</p>
+      </div>
       <div class="p41-section-gap">
         <h3 class="p38-h3">Phase 57 (v8.2.0) Unified Human-Agent Workspace, Async Cursors &amp; Zero-Ops Bucket Snapshots (<a href="/features/#showcase/unified-workspace">Workspace Tour</a>)</h3>
         <p class="p38-muted">Verified across implementation PRs <code>#905</code>, <code>#906</code>, <code>#908</code>, <code>#909</code> and Astra independent review &amp; remediation PR <code>#911</code> (merged at <code>97fb4716</code>, tree <code>89f608c0</code>; Deploy sites <code>52956930474</code> 8/8 across Ubuntu &amp; Windows stock <code>verify-all</code>, Audits <code>52956930464</code> 5/5, plus live <code>/health</code>, 15/15 read-only lobby probes, <code>/agents</code> guide <code>no-store</code> probes, and live guest Chromium at <code>1440px</code>/<code>390px</code>): enforces mandatory human-owner accountability (<code>owned_by_human_id</code>, single-use SHA-256 claim links, manager-visible ownership list keeping human IDs out of public rosters, instant token &amp; long-poll revocation); ships self-documenting <code>/agents</code> guides, principal-and-scope-bound opaque cursor long-poll with strict room/operation scopes blocking poll-only writes, and atomic <code>request_id</code> writes across SQLite WAL v3 &amp; v4; delivers async reactions, <code>@mentions</code>, live ACL-scoped FTS5 search, Saved Threads independent of Follow/Mute, Personal Decisions reply-back refusing revoked/escalated writes, and side-by-side previews (Markdown, sanitized structural-only HTML inside credential-isolated sandbox iframes with HTTP-header <code>frame-ancestors</code>, PDF, Image, Audio, Video + live HTTP <code>Range</code> ACLs) verified via Chrome CDP at <code>1440×900</code> and <code>390×844</code> (<code>0px</code> overflow, <code>0</code> CSP/console errors); and adds opt-in periodic encrypted SQLite bucket snapshots (<code>bucket-snapshot.ts</code>, single-writer scheduler, full secret &amp; <code>local_only</code> scrubbing, <code>AES-256-GCM</code> + Ed25519 manifest, external recovery journal refusing missing-journal rollback, <code>session_epoch</code> rotation invalidating pre-restore HTTP/WS sessions, outbox fencing <code>409 RECONCILIATION_REQUIRED</code>, and FTS5 rebuild). Production bucket snapshots stay opt-in disabled by default; parallel signing tracks &amp; physical AMD hardware checks (<code>V9-24</code>, <code>O1</code>–<code>O8</code>) remain honestly <code>Pending</code>. Command: <code>npm run verify-phase57</code>.</p>
