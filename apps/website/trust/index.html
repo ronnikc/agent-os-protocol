@@ -142,7 +142,7 @@
       <p>Every public security or payment claim in Agent OS Protocol is bound to a dated, environment-labeled scope. Checking one proof — such as an agent&apos;s registration or a signed approval receipt — <strong>never</strong> automatically proves the other eight dimensions below.</p>
       <div class="p41-cta-row">
         <a class="p41-btn-primary" href="/verify/">Open Air-Gapped /verify/ Portal →</a>
-        <a class="p41-btn-secondary" href="/proof-pack/">v8.4.0 Proof Pack</a>
+        <a class="p41-btn-secondary" href="/proof-pack/">v8.5.0 Proof Pack</a>
         <a class="p41-btn-secondary" href="/mainnet-proof/">Mainnet Proof Pilot</a>
         <a class="p41-btn-secondary" href="/demo/persona-concordium/">Persona → Concordium Showcase</a>
         <a class="p41-btn-secondary" href="/wallet/">Isolated Wallet Architecture</a>
@@ -226,6 +226,12 @@
             </tr>
           </thead>
           <tbody>
+            <tr>
+              <td><strong>Phase 60 (v8.5.0) Unified Local Inference Compositor &amp; Cross-Engine Control Plane: Governed <code>agent-os serve-local</code> Loopback Gateway (7 Engine Families), Tiered Target-Verified Routing with Rollback, 8-Key Isolated Prefix/KV Bridge &amp; Live Desktop/Tray Telemetry</strong> (<a href="/features/#showcase/local-compositor">Local Compositor Tour</a> · <a href="/agent-os-wallet/">Agent OS Wallet 0.9.0</a>)</td>
+              <td><span class="p41-verdict project-run">⚙ Project-run</span></td>
+              <td>Ubuntu, Windows, macOS, PostgreSQL 16 &amp; Chromium CDP <code>1440px</code>/<code>390px</code> (<code>v8.5.0</code>) · 2027-01-01</td>
+              <td>Phase 60 unified suite (<code>verify-phase60</code>) + Astra independent review &amp; remediation (#946, <code>dee45ef0</code> / <code>df1889c6</code>, Verify <code>53152711374</code>, Rust <code>53152711364</code>, Go <code>53152711365</code>, Audits <code>53152711400</code>, merged at <code>f9781a92</code>; Deploy sites <code>53161446816</code> on <code>main</code> <code>83c8e30a</code> across Ubuntu &amp; Windows stock <code>verify-all</code>, Rust <code>tray.rs</code>, Go, PostgreSQL 16 governance, and Chromium CDP at <code>1440px</code>/<code>390px</code> with <code>0px</code> overflow, <code>0</code> inline <code>style=</code>, and <code>0</code> CSP/console errors) verify <code>agent-os serve-local</code> OpenAI-compatible loopback gateway (bounded read-only discovery separated from enrolled engines, loopback auth/Host/Origin/scope/413/429, SSRF/lookalike/DNS-rebinding/redirect refusal, pinned capability checks <code>422</code>, chunk-boundary SSE streaming with zero silent replay, pre-stream drain failover, fail-closed <code>503 LOCAL_ENGINE_UNAVAILABLE</code> under <code>local_only</code>), tiered small-vs-large local routing keeping drafts private until target-verified with zero downstream side effects on rollback and post-async revocation rechecks (separate <code>draftGenerationMs</code> vs <code>firstVerifiedTokenMs</code>), 8-key isolated Prefix/KV continuity (<code>0</code> cross-tenant/prefix leaks, instant invalidation, explicit <code>fallback_recompute</code> &amp; <code>unsupported</code> statuses), strict-CSP Desktop <code>LocalCompositorPanel</code>, live Process Flow footer &amp; Tray telemetry, and <code>agent-os doctor</code> 7-engine diagnostics. Physical AMD/CUDA/MLX hardware numbers stay honestly <code>unverified</code>; parallel signing tracks, live external providers &amp; physical AMD hardware <code>O1</code>–<code>O8</code> (<code>V9-24</code>) remain honestly <code>Pending</code>.</td>
+            </tr>
             <tr>
               <td><strong>Phase 59 (v8.4.0) Declarative Swarm Protocols, Peer-to-Peer Message Bus &amp; Adversarial Debate: Budgeted Recipient-Checked Message Bus, Strict Data-Only YAML (4 Topologies), Ed25519-Verified Consensus, Safe Non-Widening Topology Switches &amp; Offline 3-Protocol Comparison Replay</strong> (<a href="/proof-pack/swarm-protocol-replay.html">/proof-pack/swarm-protocol-replay.html</a> · <a href="/features/#showcase/swarm-protocols">Swarm Protocols Tour</a>)</td>
               <td><span class="p41-verdict project-run">⚙ Project-run</span></td>

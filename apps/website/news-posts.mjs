@@ -9,6 +9,49 @@
 
 export const NEWS_POSTS = [
   {
+    version: '8.5.0',
+    slug: 'v8.5.0',
+    date: '2027-01-01',
+    phase: 'Phase 60 · Minor Release',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v8.5.0: Unified Local Inference Compositor, Tiered Target-Verified Routing & 8-Key Prefix/KV Continuity',
+    summary:
+      'v8.5.0 ships Phase 60 ("Unified Local Inference Compositor & Cross-Engine Control Plane") plus Agent OS Wallet 0.8.0-0.9.0 multi-chain USDC support: run a single governed OpenAI-compatible loopback gateway (agent-os serve-local) across 7 local engine families (Ollama, LM Studio, llama.cpp, vLLM, SGLang, MLX, Unsloth) with bounded read-only discovery strictly separated from operator-enrolled engines, strict loopback auth/Host/Origin/scope/413/429 enforcement, SSRF/redirect refusal, chunk-boundary SSE streaming with zero silent replay, and fail-closed 503 LOCAL_ENGINE_UNAVAILABLE under local_only; accelerate local inference safely via tiered small-vs-large routing with private-until-verified target-verifier rollback and an 8-key isolated Prefix/KV-Continuity bridge; and monitor live local compositor telemetry directly from Desktop Settings, Process Flow footer, Tauri System Tray, and agent-os doctor.',
+    whyItMatters:
+      'Developers running private models locally often juggle Ollama, LM Studio, llama.cpp, vLLM, SGLang, MLX, and Unsloth across separate ports with inconsistent auth, silent cloud fallbacks, or shared KV caches that leak prompts across workspaces. v8.5.0 puts every local engine behind one fail-closed loopback control plane where speculative drafts stay strictly private until verified against the target model and every Prefix/KV entry is isolated across tenant, workspace, project, session, model, quantization, policy epoch, and prefix hash.',
+    highlights: [
+      {
+        title: 'Governed agent-os serve-local Loopback Gateway & Bounded Discovery (V9-18, #942, #946)',
+        body: 'Ships packages/providers/src/local-inference-compositor.ts, agent-os/scripts/serve-local-cli.ts, and docs/phase-60/local-compositor-v1.schema.json serving /v1/models, /v1/chat/completions, /v1/responses (buffered & strict chunk-boundary SSE with cancellation), and /v1/local/telemetry strictly on 127.0.0.1 by default (403 NON_LOOPBACK_BIND_FORBIDDEN without explicit complete opt-in LAN config). Separates bounded read-only engine discovery from operator-enrolled destinations/capabilities/models, enforces loopback bearer/Host/Origin/scope/413/429 controls, blocks SSRF/lookalikes/DNS-rebinding/redirects, enforces pinned capability matrices (422), forbids silent replay on timeouts or mid-stream failures, and fails closed with 503 LOCAL_ENGINE_UNAVAILABLE under local_only.',
+      },
+      {
+        title: 'Tiered Small-vs-Large Routing, Target-Verifier Rollback & 8-Key Prefix/KV Bridge (V9-19, #943, #946)',
+        body: 'Ships packages/providers/src/local-tiered-router.ts keeping speculative small-model drafts strictly private until verified against the exact target model (clean rollback with zero downstream side effects on mismatch, post-async live revocation recheck, redacted private failures, and separate draftGenerationMs vs firstVerifiedTokenMs telemetry alongside noUniversalChipClaim: true and sharedMemoryCountedOnce: true). Isolates reusable Prefix/KV sessions across 8 keys (tenant, workspace, project, session, model, quantization, policyEpoch, prefixHash) with 0 cross-tenant or prefix-mismatch leaks, instant invalidation on revocation/epoch/model changes, and explicit fallback_recompute and unsupported (prefix-kv-mlx) adapter disclosures.',
+      },
+      {
+        title: 'Desktop Local Compositor Panel, Live Tray/Footer Telemetry & agent-os doctor (V9-18, V9-19, #944, #946)',
+        body: 'Ships strict-CSP LocalCompositorPanel.tsx inside Desktop Settings -> Device & Model Selection (0 inline style=, 0 external CDNs, live compositor probe and host tiered rollback check), wires live local compositor telemetry into the Process Flow footer and Tauri System Tray (tray.rs), adds agent-os doctor localCompositor diagnostics across all 7 engine families, hardens Phase 37 Docker fixtures with atomic temp-then-rename publication, verifies Desktop UI via Chrome CDP at 1440x900 and 390x844 (0px overflow, 0 CSP/console errors), and prepends npm run verify-phase60 to verify-all.',
+      },
+      {
+        title: 'Agent OS Wallet 0.8.0-0.9.0 Multi-Chain USDC Support (#940, #945, #947)',
+        body: 'Adds /agent-os-wallet/ covering CCD on Concordium and USDC on Base, XDC Network, Solana, and NEAR with up to eight agents, independent accounts and limits, live payment lists, per-chain guides, Solana USDC test shop, and moving USDC between test networks.',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Honest six-class evidence boundaries & Astra independent review',
+        text: 'Phase 60 PRs #941-#944 and Astra independent review & remediation PR #946 (dee45ef0 / df1889c6, Verify 53152711374, Rust 53152711364, Go 53152711365, Audits 53152711400, merged at f9781a92; post-merge Deploy sites 53161446816 on main 83c8e30a) passed all Ubuntu and Windows verify-all, Rust, Go, PostgreSQL 16 governance, Chromium CDP (1440x900 & 390x844), and security audit checks. Physical AMD Ryzen AI Max+ 392 / Radeon 8060S, NVIDIA CUDA, and Apple Silicon MLX native throughput/VRAM numbers remain honestly unverified (unavailable GPU telemetry) until measured on physical devices. Release-specific verification runs on release/v8.5.0, with post-tag SDK/installer publication and download manifest sync tracked separately per RELEASING.md.',
+      },
+      {
+        label: 'Separate tracks preserved (V9-24)',
+        text: 'SignPath Foundation declined Windows OSS signing (no reapplication pending); Windows Authenticode publisher certificate, Apple Developer Program notarization, production Tauri updater signing, Microsoft Store MSIX, live external provider trials, live physical multi-machine execution, physical AMD Ryzen AI Max+ 392 / Radeon 8060S checks (O1-O8), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restrictions, locked Phase 38-42 docs, and Draft PRs #647 & #781 remain separate tracks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase60 && npm run verify-ui && npm run verify-release-workflows && npm run verify-all',
+    tags: ['v8.5.0', 'Minor Release', 'Phase 60', 'Local Compositor', 'serve-local', 'Tiered Routing', 'Prefix KV Cache', 'Ollama', 'LM Studio', 'llama.cpp', 'vLLM', 'SGLang', 'MLX', 'Unsloth', 'Agent OS Wallet'],
+  },
+  {
     version: '8.4.0',
     slug: 'v8.4.0',
     date: '2027-01-01',

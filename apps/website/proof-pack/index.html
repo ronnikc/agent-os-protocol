@@ -120,7 +120,7 @@
       <div>
         <p class="p41-menu-group-label">Trust, Proof Pack &amp; Wallet</p>
         <ul class="p41-menu-list">
-          <li><a href="/proof-pack/" aria-current="page">v8.4.0 Proof Pack</a></li>
+          <li><a href="/proof-pack/" aria-current="page">v8.5.0 Proof Pack</a></li>
           <li><a href="/trust/">Trust &amp; Evidence</a></li>
           <li><a href="/verify/">Offline Verifier</a></li>
           <li><a href="/mainnet-proof/">Mainnet Proof Pilot</a></li>
@@ -138,13 +138,13 @@
       <span aria-hidden="true">/</span>
       <a href="/trust/">Trust &amp; Evidence</a>
       <span aria-hidden="true">/</span>
-      <span aria-current="page">v8.4.0 Proof Pack</span>
+      <span aria-current="page">v8.5.0 Proof Pack</span>
     </nav>
 
     <section class="p41-page-hero">
       <div class="p41-meta-row">
-        <span class="p41-tag mint">Latest Release: v8.4.0</span>
-        <span class="p41-tag">Phase 47–59 Verified Evidence (#928–#936)</span>
+        <span class="p41-tag mint">Latest Release: v8.5.0</span>
+        <span class="p41-tag">Phase 47–60 Verified Evidence (#940–#947)</span>
         <span class="p41-tag">Apache-2.0 · Browse only · $0 Default</span>
       </div>
       <h1 class="p38-h1">Public Proof Pack</h1>
@@ -226,6 +226,10 @@
 01:07:09 (UTC+7) — Late Windows timeout on earlier revision d07ea7e4 (+94s after reviewed pass)
 01:27:28 (UTC+7) — Windows passed on merged revision e567cd8f
 01:30:10 (UTC+7) — Deployment finished — awaiting live probe per service</pre>
+      <div class="p41-section-gap">
+        <h3 class="p38-h3">Phase 60 (v8.5.0) Unified Local Inference Compositor &amp; Cross-Engine Control Plane (<a href="/features/#showcase/local-compositor">Local Compositor Tour</a>)</h3>
+        <p class="p38-muted">Verified across implementation PRs <code>#941</code>–<code>#944</code> and Astra independent review &amp; remediation PR <code>#946</code> (<code>dee45ef0</code> / <code>df1889c6</code>, Verify <code>53152711374</code>, Rust <code>53152711364</code>, Go <code>53152711365</code>, Audits <code>53152711400</code>, merged at <code>f9781a92</code>; post-merge Deploy sites <code>53161446816</code> on <code>main</code> <code>83c8e30a</code> across Ubuntu &amp; Windows <code>verify-all</code>, Rust, Go, PostgreSQL 16 governance, Chromium CDP at <code>1440×900</code> and <code>390×844</code> with <code>0px</code> overflow, <code>0</code> inline <code>style=</code>, and <code>0</code> CSP/console errors): delivers the governed OpenAI-compatible loopback gateway <code>agent-os serve-local</code> across 7 local engine families (Ollama, LM Studio, <code>llama.cpp</code>, vLLM, SGLang, MLX, Unsloth) with bounded read-only discovery strictly separated from operator-enrolled engines, loopback auth/Host/Origin/scope/413/429 enforcement, SSRF/lookalike/DNS-rebinding/redirect refusal, pinned capability checks (<code>422</code>), chunk-boundary SSE streaming with zero silent replay, pre-stream drain failover, and fail-closed <code>503 LOCAL_ENGINE_UNAVAILABLE</code> under <code>local_only</code>; delivers tiered small-vs-large local routing keeping speculative drafts strictly private until target-verified (clean rollback with zero downstream side effects, post-async revocation recheck, separate <code>draftGenerationMs</code> vs <code>firstVerifiedTokenMs</code>, <code>noUniversalChipClaim: true</code>, <code>sharedMemoryCountedOnce: true</code>) and an 8-key isolated Prefix/KV-Continuity bridge (<code>0</code> cross-tenant or prefix-mismatch leaks, instant invalidation, explicit <code>fallback_recompute</code> &amp; <code>unsupported</code> adapter disclosures); and wires strict-CSP Desktop <code>LocalCompositorPanel</code>, live Process Flow footer &amp; Tauri Tray telemetry (<code>tray.rs</code>), and <code>agent-os doctor</code> 7-engine readiness checks. Physical AMD Ryzen AI Max+ 392 / Radeon 8060S, NVIDIA CUDA, and Apple Silicon MLX numbers remain honestly <code>unverified</code> (<code>unavailable</code> GPU telemetry); parallel signing tracks and physical checks (<code>V9-24</code>, <code>O1</code>–<code>O8</code>) remain honestly <code>Pending</code>. Command: <code>npm run verify-phase60</code>.</p>
+      </div>
       <div class="p41-section-gap">
         <h3 class="p38-h3">Phase 59 (v8.4.0) Declarative Swarm Protocols, Peer-to-Peer Message Bus &amp; Adversarial Debate (<a href="/proof-pack/swarm-protocol-replay.html">Zero-Network 3-Protocol Swarm Replay</a>)</h3>
         <p class="p38-muted">Verified across implementation PRs <code>#928</code>–<code>#931</code> and Astra independent review &amp; remediation PR <code>#935</code> (<code>7cf5295e</code>, Verify <code>53109009257</code>, merged at <code>922660c0</code> across Ubuntu and Windows <code>verify-all</code>, Rust, PostgreSQL 16 governance, Chromium CDP at <code>1440×900</code> and <code>390×844</code> with <code>0px</code> overflow &amp; <code>0</code> CSP/console errors, and security audits): enforces per-sender/per-recipient ACLs (private DMs, scoped boards, live ACL rechecks on delivery &amp; replay) and all 8 budget caps including metadata bytes inside <code>SwarmMessageBus</code> (multi-handle locking, write-failure rollback, commit-before-ack idempotency with <code>409</code> conflict, interrupted paid-call fencing <code>409 RESERVATION_RECONCILIATION_REQUIRED</code>, out-of-checkout HMAC tamper &amp; symlink/hardlink refusal); parses strict data-only <code>swarm-protocol/v1</code> YAML (refusing unknown fields, duplicate keys, anchors, aliases, and tags) to execute Hierarchical, Peer-to-Peer Mesh, Adversarial Debate, and Self-Organizing Market runners with Ed25519-verified votes refusing forged, self, author-alias, replayed, stale, expired, and conflicted-judge votes, explicit quorum/tie/timeout/dissent outcomes, complete non-widening mid-flight topology switches preserving prior budgets and deadlines, Desktop and Hosted SQLite WAL v3/v4 routes with operator-configured durable storage, and the bundled <code>connect-src 'none'</code> 3-Protocol Comparison Replay at <a href="/proof-pack/swarm-protocol-replay.html">/proof-pack/swarm-protocol-replay.html</a> matching real engine outputs. Durable restart storage requires operator configuration; parallel signing tracks and physical AMD hardware checks (<code>V9-24</code>, <code>O1</code>–<code>O8</code>) remain honestly <code>Pending</code>. Command: <code>npm run verify-phase59</code>.</p>

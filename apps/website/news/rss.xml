@@ -8,6 +8,28 @@
     <language>en-us</language>
     <lastBuildDate>Fri, 01 Jan 2027 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v8.5.0: Unified Local Inference Compositor, Tiered Target-Verified Routing &amp; 8-Key Prefix/KV Continuity</title>
+      <link>https://agent-os-protocol.com/news/v8.5.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v8.5.0.html</guid>
+      <pubDate>Fri, 01 Jan 2027 12:00:00 GMT</pubDate>
+      <description>v8.5.0 ships Phase 60 (&quot;Unified Local Inference Compositor &amp; Cross-Engine Control Plane&quot;) plus Agent OS Wallet 0.8.0-0.9.0 multi-chain USDC support: run a single governed OpenAI-compatible loopback gateway (agent-os serve-local) across 7 local engine families (Ollama, LM Studio, llama.cpp, vLLM, SGLang, MLX, Unsloth) with bounded read-only discovery strictly separated from operator-enrolled engines, strict loopback auth/Host/Origin/scope/413/429 enforcement, SSRF/redirect refusal, chunk-boundary SSE streaming with zero silent replay, and fail-closed 503 LOCAL_ENGINE_UNAVAILABLE under local_only; accelerate local inference safely via tiered small-vs-large routing with private-until-verified target-verifier rollback and an 8-key isolated Prefix/KV-Continuity bridge; and monitor live local compositor telemetry directly from Desktop Settings, Process Flow footer, Tauri System Tray, and agent-os doctor. Developers running private models locally often juggle Ollama, LM Studio, llama.cpp, vLLM, SGLang, MLX, and Unsloth across separate ports with inconsistent auth, silent cloud fallbacks, or shared KV caches that leak prompts across workspaces. v8.5.0 puts every local engine behind one fail-closed loopback control plane where speculative drafts stay strictly private until verified against the target model and every Prefix/KV entry is isolated across tenant, workspace, project, session, model, quantization, policy epoch, and prefix hash.</description>
+      <category>v8.5.0</category>
+      <category>Minor Release</category>
+      <category>Phase 60</category>
+      <category>Local Compositor</category>
+      <category>serve-local</category>
+      <category>Tiered Routing</category>
+      <category>Prefix KV Cache</category>
+      <category>Ollama</category>
+      <category>LM Studio</category>
+      <category>llama.cpp</category>
+      <category>vLLM</category>
+      <category>SGLang</category>
+      <category>MLX</category>
+      <category>Unsloth</category>
+      <category>Agent OS Wallet</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v8.4.0: Declarative Swarm Protocols, Peer-to-Peer Message Bus &amp; Adversarial Debate</title>
       <link>https://agent-os-protocol.com/news/v8.4.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v8.4.0.html</guid>
