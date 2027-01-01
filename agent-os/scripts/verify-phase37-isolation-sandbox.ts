@@ -188,8 +188,13 @@ argv.forEach((a, i) => {
   if (m) files[m[2]] = fs.readFileSync(m[1], 'utf8');
 });
 fs.appendFileSync(log, JSON.stringify({ argv, files, env: { HOME: process.env.HOME || null, LANG: process.env.LANG || null, TOKEN: process.env.AGENT_OS_SESSION_TOKEN || null, SECRET: process.env.FAKE_HOST_SECRET || null } }) + '\n');
-const readState = () => { try { return JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { return {}; } };
-const writeState = (s) => fs.writeFileSync(stateFile, JSON.stringify(s));
+const readState = () => fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : {};
+// A simulated container may be killed while publishing state. Readers must always see a complete snapshot.
+const writeState = (s) => {
+  const next = stateFile + '.' + process.pid + '.tmp';
+  fs.writeFileSync(next, JSON.stringify(s));
+  fs.renameSync(next, stateFile);
+};
 const killedMarker = (n) => path.join(dir, 'killed-' + n.replace(/[^A-Za-z0-9_-]/g, '_'));
 const sub = argv[0];
 if (sub === 'run') {
@@ -1361,17 +1366,9 @@ async function main(): Promise<void> {
     await check('Docker (fake CLI): abort and timeout stop the CONTAINER (docker kill + docker rm -f), remote kill/takeover verify via docker ps; manager takeover with an in-flight command', async () => {
       const backend = createDockerBackendFromEnv(dockerEnv, { dockerCommand, hostIds: { uid: 1000, gid: 1000 } })!;
       rmSync(join(dockerDir, 'docker-log.jsonl'), { force: true });
-      // The fake docker rewrites its state file concurrently: re-read a half-written file.
-      const running = (): string[] => {
-        for (let i = 0; ; i++) {
-          try {
-            return Object.keys(JSON.parse(existsSync(join(dockerDir, 'docker-state.json')) ? readFileSync(join(dockerDir, 'docker-state.json'), 'utf8') : '{}') as object);
-          } catch (err) {
-            if (i >= 50) throw err;
-            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-          }
-        }
-      };
+      const statePath = join(dockerDir, 'docker-state.json');
+      const running = (): string[] =>
+        existsSync(statePath) ? Object.keys(JSON.parse(readFileSync(statePath, 'utf8')) as object) : [];
       // Abort.
       const ac = new AbortController();
       const p = backend.terminalExecutor!(execReq({ sessionId: 'tcs_dock2', command: 'ls', args: ['HANG'], cwd: '/workspace', hostRoot: ws, signal: ac.signal }));
