@@ -21,7 +21,7 @@ const write = (destructiveHint: boolean) => ({ readOnlyHint: false, destructiveH
 export const tools = [
   {
     name: 'get_budget', title: 'Read the budget', annotations: read, inputSchema: schema(),
-    description: 'Read the network, your Agent ID, the accounts you may pay, the assets with their decimals and the remaining limits. Call this before proposing a payment.',
+    description: 'Read the network, your Agent ID, the accounts you may pay, the assets with their decimals, the remaining limits and the network fee. largestPaymentNow is the most that fits with its fee. Call this before proposing a payment.',
   },
   {
     name: 'propose_payment', title: 'Ask for a payment', annotations: write(true),
@@ -59,6 +59,7 @@ const hints: Record<string, string> = {
   inactive: 'The user paused the agent. It can be resumed in the wallet.',
   expired: 'This request or your access has expired. Ask the user to look in the Agent Wallet.',
   over_limit: 'This is above a limit set by the user. Network fees count too. Do not split the payment. The user can edit the limits.',
+  network_fee_over_limit: 'The amount fits, but the network fee takes this payment above a limit set by the user. get_budget shows the fee and the largest payment that fits now. The user can raise the daily limit, or wait until it starts again at 00:00 UTC.',
   recipient_blocked: 'The user has not allowed this recipient. They can add it in the wallet with Edit limits.',
   review_pending: 'Another payment is still waiting for the user. Resolve that one first.',
   order_conflict: 'This order ID was used for another payment. Use a new one only for a new purchase.',
