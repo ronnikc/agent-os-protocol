@@ -22,3 +22,4 @@ export * from './hardware-profiler.js';
 export * from './hardware-probe.js';
 export * from './local-cache-offload-benchmark.js';
 export * from './local-inference-compositor.js';
+export * from './local-tiered-router.js';

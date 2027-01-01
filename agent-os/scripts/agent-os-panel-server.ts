@@ -73,6 +73,10 @@ import {
   DesktopPhase59SwarmProtocolRuntime,
   handleDesktopPhase59SwarmProtocolRoutes,
 } from './panel-routes/phase59-swarm-protocols-routes.js';
+import {
+  DesktopPhase60CompositorRuntime,
+  handleDesktopPhase60CompositorRoutes,
+} from './panel-routes/phase60-local-compositor-routes.js';
 import { refreshPhase52ProjectAccess } from './panel-routes/phase52-learning-routes.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
 import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
@@ -447,6 +451,15 @@ function phase59ForWorkspace(): DesktopPhase59SwarmProtocolRuntime {
   if (!runtime) {
     runtime = new DesktopPhase59SwarmProtocolRuntime({ userDataDir: USER_DATA_DIR, repoRoot: REPO_ROOT, activeWorkspaceDir });
     phase59Runtimes.set(activeWorkspaceDir, runtime);
+  }
+  return runtime;
+}
+const phase60Runtimes = new Map<string, DesktopPhase60CompositorRuntime>();
+function phase60ForWorkspace(): DesktopPhase60CompositorRuntime {
+  let runtime = phase60Runtimes.get(activeWorkspaceDir);
+  if (!runtime) {
+    runtime = new DesktopPhase60CompositorRuntime({ userDataDir: USER_DATA_DIR, repoRoot: REPO_ROOT, activeWorkspaceDir });
+    phase60Runtimes.set(activeWorkspaceDir, runtime);
   }
   return runtime;
 }
@@ -4205,6 +4218,20 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
   if (
     wave2RouteCtx.path.startsWith('/api/workbench/phase59/') &&
     await handleDesktopPhase59SwarmProtocolRoutes(wave2RouteCtx, phase59ForWorkspace, {
+      userDataDir: USER_DATA_DIR,
+      repoRoot: REPO_ROOT,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      operator: operatorAuthority,
+      onEvent: (type, payload) => panelEventBus.publish(type, payload),
+    })
+  ) {
+    return;
+  }
+
+  // Phase 60 / Sprint 60.0.2 (`V9-18`, `V9-19`) — Desktop Local Inference Compositor & Tiered Routing
+  if (
+    wave2RouteCtx.path.startsWith('/api/workbench/phase60/') &&
+    await handleDesktopPhase60CompositorRoutes(wave2RouteCtx, phase60ForWorkspace, {
       userDataDir: USER_DATA_DIR,
       repoRoot: REPO_ROOT,
       getActiveWorkspaceDir: () => activeWorkspaceDir,
