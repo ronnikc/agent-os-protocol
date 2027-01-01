@@ -53,6 +53,11 @@ export function createHostedProcessFlowState() {
     p58LiveStatus: null,
     p58LiveError: null,
     p58LiveBusy: false,
+    p59Mode: 'compare', // 'compare' | 'live'
+    p59Protocol: 'adversarial_debate',
+    p59LiveStatus: null,
+    p59LiveError: null,
+    p59LiveBusy: false,
   };
 }
 
@@ -686,8 +691,209 @@ export function renderHostedProcessFlow(snapshot, uiState = createHostedProcessF
         </div>
       </footer>
       ${renderHostedElasticSlotSection(uiState, opts)}
+      ${renderHostedSwarmProtocolsSection(uiState, opts)}
     </section>
   `;
+}
+
+const HOSTED_SWARM_PROTOCOLS = [
+  {
+    protocol: 'hierarchical',
+    label: 'Hierarchical',
+    summary: 'Tiered Lead -> Sub-Manager -> Specialist channels with strict ACL scoping (5 messages).',
+    outcome: 'consensus_reached',
+    winner: 'adopt_regional_outbox_with_canary',
+    votes: 4,
+    quorum: 3,
+    dissent: 1,
+    messages: 5,
+    refused: 0,
+    guard: '403 RECIPIENT_FORBIDDEN blocked unauthorized direct DM outside specialist ACL.',
+    budgets: [
+      { id: 'lead-arch', sent: 1, cap: 4 },
+      { id: 'mgr-reliability', sent: 2, cap: 4 },
+      { id: 'spec-idempotency', sent: 1, cap: 4 },
+      { id: 'spec-latency', sent: 1, cap: 4 },
+    ],
+  },
+  {
+    protocol: 'peer_to_peer',
+    label: 'Peer-to-Peer',
+    summary: 'Four equal peers across evidence & critique boards; runaway chatter halted cleanly at 429 cap.',
+    outcome: 'consensus_reached',
+    winner: 'adopt_regional_outbox_with_canary',
+    votes: 4,
+    quorum: 3,
+    dissent: 1,
+    messages: 7,
+    refused: 1,
+    guard: '429 AGENT_SEND_BUDGET_EXCEEDED stopped peer-sre on 5th message (4/4 cap).',
+    budgets: [
+      { id: 'peer-sre', sent: 4, cap: 4 },
+      { id: 'peer-sec', sent: 1, cap: 4 },
+      { id: 'peer-cost', sent: 1, cap: 4 },
+      { id: 'peer-qa', sent: 1, cap: 4 },
+    ],
+  },
+  {
+    protocol: 'adversarial_debate',
+    label: 'Adversarial Debate',
+    summary: 'Opposing PRO vs CON advocates challenged by an unconflicted independent judge (dissent preserved).',
+    outcome: 'consensus_reached',
+    winner: 'adopt_regional_outbox_with_canary',
+    votes: 4,
+    quorum: 3,
+    dissent: 1,
+    messages: 5,
+    refused: 0,
+    guard: '403 FORGED_VOTE_REJECTED & 403 JUDGE_CONFLICT_FORBIDDEN fail closed.',
+    budgets: [
+      { id: 'advocate-pro', sent: 2, cap: 4 },
+      { id: 'advocate-con', sent: 1, cap: 4 },
+      { id: 'verifier-peer', sent: 1, cap: 4 },
+      { id: 'independent-judge', sent: 1, cap: 4 },
+    ],
+  },
+  {
+    protocol: 'self_organizing',
+    label: 'Self-Organizing',
+    summary: 'Budgeted blackboard discovery sharing the same spent budget and non-widening ACL ceiling.',
+    outcome: 'consensus_reached',
+    winner: 'adopt_regional_outbox_with_canary',
+    votes: 3,
+    quorum: 2,
+    dissent: 1,
+    messages: 4,
+    refused: 0,
+    guard: '403 ALIAS_VOTE_FORBIDDEN rejected duplicate vote from same principal.',
+    budgets: [
+      { id: 'worker-alpha', sent: 2, cap: 4 },
+      { id: 'worker-beta', sent: 1, cap: 4 },
+      { id: 'worker-gamma', sent: 1, cap: 4 },
+    ],
+  },
+];
+
+function renderHostedSwarmProtocolsSection(uiState, opts) {
+  const canReadAuth = Boolean(opts?.canReadAuth);
+  const p59Mode = uiState?.p59Mode === 'live' && canReadAuth ? 'live' : 'compare';
+  const activeProto = HOSTED_SWARM_PROTOCOLS.find((p) => p.protocol === uiState?.p59Protocol) ?? HOSTED_SWARM_PROTOCOLS[2];
+  const live = uiState?.p59LiveStatus;
+  const liveErr = uiState?.p59LiveError;
+  const liveBusy = Boolean(uiState?.p59LiveBusy);
+  const flow = (live?.runs || []).map(run => {
+    const b = run.busSnapshot;
+    const heading = `<strong>${esc(run.name)} · ${esc(run.protocol)} · ${esc(run.executionMode)}</strong>`;
+    if (!live.canManage || !b) return `<article>${heading}<p>${esc(run.messageCount)} messages · ${esc(run.refusalCount)} blocked</p></article>`;
+    const round = run.rounds[run.rounds.length - 1];
+    const votes = round.votes.filter(v => v.optionId !== 'abstain').length;
+    return `<article>${heading}
+      <p>Round ${esc(run.currentRoundNumber)} · ${esc(votes)}/${esc(round.tuple.quorum)} votes · ${round.finalized ? esc(round.finalized.outcome) + ' · ' + esc(round.finalized.dissent.length) + ' dissenting' : 'Open'}</p>
+      <p>${esc(b.messageCount)}/${esc(b.budgets.maxRunMessages)} messages · ${esc(b.refusalCount)} blocked</p>
+      <progress class="p59-hosted-progress" aria-label="Run message usage" max="${esc(b.budgets.maxRunMessages)}" value="${esc(b.messageCount)}"></progress>
+      <p>${esc(b.spentCostMicroUsd)}/${esc(b.budgets.maxMeteredCostMicroUsd)} µUSD spent${b.hasUncertainReservations ? ' · Reconciliation required' : ''}</p>
+      <strong>Recent sends</strong>
+      ${b.recentFlow.map(m => `<p>R${esc(m.roundNumber)} · ${esc(m.senderAgentId)} → ${esc(m.channelId)} (${esc(m.recipientCount)})</p>`).join('') || '<p>No messages yet</p>'}
+    </article>`;
+  }).join('');
+  const results = (live?.lastComparison?.results || []).map(r => `<article>
+    <strong>${esc(r.protocol)} · ${esc(r.outcome)}</strong>
+    <p>${esc(r.winnerOptionId ?? 'Unresolved')} · ${esc(r.validDistinctVotes)}/${esc(r.quorumRequired)} votes · ${esc(r.dissentCount)} dissenting</p>
+    <p>${esc(r.messageCount)} messages · ${esc(r.refusalCount)} blocked</p>
+  </article>`).join('');
+
+  const liveHtml = canReadAuth
+    ? `<div class="p59-hosted-live" data-testid="hosted-p59-live-view">
+        <div class="p58-hosted-actions">
+          <button type="button" class="p39-btn-secondary p39-btn-sm" data-action="pf-p59-load-live" data-testid="hosted-p59-load-live"${liveBusy ? ' disabled' : ''}>${live ? 'Refresh live protocols' : 'Inspect live protocols'}</button>
+          ${live?.canManage ? `<button type="button" class="p39-btn-secondary p39-btn-sm" data-action="pf-p59-run-compare" data-testid="hosted-p59-run-compare"${liveBusy ? ' disabled' : ''}>Run 3-protocol server compare ($0)</button>` : ''}
+          <span class="p58-hosted-pill">Bus logs never count as votes</span>
+        </div>
+        ${liveErr ? `<p class="p58-hosted-error" role="alert" data-testid="hosted-p59-live-error">${esc(liveErr)}</p>` : ''}
+        ${
+          live
+            ? `<dl class="p58-hosted-kpis" data-testid="hosted-p59-live-kpis">
+                <div><dt>Spend Posture</dt><dd>${esc(live.defaultSpendMode)}</dd></div>
+                <div><dt>Runs</dt><dd>${esc(live.runCount)}</dd></div>
+                <div><dt>Access Mode</dt><dd>${live.canManage ? 'Manager' : 'Read-only'}</dd></div>
+                <div><dt>Comparison</dt><dd data-testid="hosted-p59-live-compare-state">${live.lastComparison ? esc(live.lastComparison.executionMode) : 'Ready'}</dd></div>
+              </dl>
+              ${flow ? `<section class="p59-hosted-runs" data-testid="hosted-p59-run-flow">${flow}</section>` : ''}
+              ${results ? `<section class="p59-hosted-runs" data-testid="hosted-p59-results">${results}</section>` : ''}`
+            : '<p class="p58-hosted-note">Click “Inspect live protocols” to query this lobby’s authenticated Swarm Protocol engine (zero unsolicited fetches).</p>'
+        }
+      </div>`
+    : '<p class="p58-hosted-note" data-testid="hosted-p59-guest-note">Sign in as a workspace member to inspect live hosted swarm protocols. The bundled 3-protocol offline comparison below runs with zero network calls.</p>';
+
+  const tabsHtml = HOSTED_SWARM_PROTOCOLS.map((p) => {
+    const selected = p.protocol === activeProto.protocol;
+    return `<button type="button" role="tab" class="p59-hosted-tab" aria-selected="${selected ? 'true' : 'false'}" tabindex="${selected ? '0' : '-1'}" data-action="pf-p59-proto" data-p59-proto="${esc(p.protocol)}" data-testid="hosted-p59-tab-${esc(p.protocol)}">${esc(p.label)}</button>`;
+  }).join('');
+
+  const budgetRowsHtml = activeProto.budgets
+    .map(
+      (b) =>
+        `<div class="p59-hosted-budget-row">
+          <label for="h-p59-${esc(b.id)}">${esc(b.id)} (${esc(b.sent)}/${esc(b.cap)})</label>
+          <progress id="h-p59-${esc(b.id)}" class="p59-hosted-progress" max="${esc(b.cap)}" value="${esc(b.sent)}"></progress>
+        </div>`,
+    )
+    .join('');
+
+  const cmpRowsHtml = HOSTED_SWARM_PROTOCOLS.slice(0, 3)
+    .map(
+      (p) => `<tr>
+        <th scope="row">${esc(p.label)}</th>
+        <td>${esc(p.outcome)}</td>
+        <td><code>${esc(p.winner)}</code></td>
+        <td>${esc(p.votes)} / ${esc(p.quorum)}</td>
+        <td>${esc(p.dissent)}</td>
+        <td>${esc(p.messages)} (${esc(p.refused)} blocked)</td>
+        <td>$0</td>
+      </tr>`,
+    )
+    .join('');
+
+  const compareHtml = `<div class="p59-hosted-compare" data-testid="hosted-p59-compare-view">
+      <div class="p59-hosted-tablist" role="tablist" aria-label="Choose Swarm Communication Protocol" data-testid="hosted-p59-tablist">${tabsHtml}</div>
+      <div class="p59-hosted-detail" role="tabpanel" data-testid="hosted-p59-active-panel">
+        <p class="p58-hosted-frame-title" data-testid="hosted-p59-active-title"><strong>${esc(activeProto.label)}</strong> · <code>scripted_offline_fixture</code> · $0</p>
+        <p class="p58-hosted-highlight">${esc(activeProto.summary)}</p>
+        <p class="p58-hosted-note">Policy example <code>${esc(activeProto.guard)}</code></p>
+        <div class="p59-hosted-budgets">${budgetRowsHtml}</div>
+      </div>
+      <div tabindex="0" role="region" aria-label="3-Protocol Comparison Table" class="p59-hosted-table-wrap">
+        <table class="p59-hosted-table" data-testid="hosted-p59-table">
+          <caption>Side-by-side 3-protocol comparison on identical inputs (scripted_offline_fixture · $0)</caption>
+          <thead>
+            <tr>
+              <th scope="col">Protocol</th>
+              <th scope="col">Outcome</th>
+              <th scope="col">Winner</th>
+              <th scope="col">Votes / Quorum</th>
+              <th scope="col">Dissent</th>
+              <th scope="col">Msgs (Blocked)</th>
+              <th scope="col">Spend</th>
+            </tr>
+          </thead>
+          <tbody>${cmpRowsHtml}</tbody>
+        </table>
+      </div>
+    </div>`;
+
+  return `<section class="p58-hosted-shell p59-hosted-shell" data-testid="hosted-p59-panel" aria-label="Declarative Swarm Protocols and 3-Protocol Comparison">
+    <div class="p58-hosted-head">
+      <div>
+        <h4 class="p58-hosted-title">Declarative Swarm Protocols &amp; Budgeted Message Bus</h4>
+        <span class="p58-hosted-badge" data-testid="hosted-p59-disclosure">scripted_offline_fixture vs live_model_run · Browse only · $0</span>
+      </div>
+      <div class="p58-hosted-mode-row" role="group" aria-label="Hosted swarm protocols view mode">
+        <button type="button" class="p39-btn-secondary p39-btn-sm${p59Mode === 'compare' ? ' is-active' : ''}" data-action="pf-p59-mode" data-p59-mode="compare" aria-pressed="${p59Mode === 'compare' ? 'true' : 'false'}" data-testid="hosted-p59-mode-compare">3-Protocol Offline Compare</button>
+        ${canReadAuth ? `<button type="button" class="p39-btn-secondary p39-btn-sm${p59Mode === 'live' ? ' is-active' : ''}" data-action="pf-p59-mode" data-p59-mode="live" aria-pressed="${p59Mode === 'live' ? 'true' : 'false'}" data-testid="hosted-p59-mode-live">Live Protocols</button>` : ''}
+      </div>
+    </div>
+    ${p59Mode === 'live' ? liveHtml : compareHtml}
+  </section>`;
 }
 
 /**

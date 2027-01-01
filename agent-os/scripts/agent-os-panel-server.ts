@@ -69,6 +69,10 @@ import {
   DesktopPhase58HibernationRuntime,
   handleDesktopPhase58HibernationRoutes,
 } from './panel-routes/phase58-hibernation-routes.js';
+import {
+  DesktopPhase59SwarmProtocolRuntime,
+  handleDesktopPhase59SwarmProtocolRoutes,
+} from './panel-routes/phase59-swarm-protocols-routes.js';
 import { refreshPhase52ProjectAccess } from './panel-routes/phase52-learning-routes.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
 import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
@@ -434,6 +438,15 @@ function phase58ForWorkspace(): DesktopPhase58HibernationRuntime {
   if (!runtime) {
     runtime = new DesktopPhase58HibernationRuntime({ userDataDir: USER_DATA_DIR, repoRoot: REPO_ROOT, activeWorkspaceDir });
     phase58Runtimes.set(activeWorkspaceDir, runtime);
+  }
+  return runtime;
+}
+const phase59Runtimes = new Map<string, DesktopPhase59SwarmProtocolRuntime>();
+function phase59ForWorkspace(): DesktopPhase59SwarmProtocolRuntime {
+  let runtime = phase59Runtimes.get(activeWorkspaceDir);
+  if (!runtime) {
+    runtime = new DesktopPhase59SwarmProtocolRuntime({ userDataDir: USER_DATA_DIR, repoRoot: REPO_ROOT, activeWorkspaceDir });
+    phase59Runtimes.set(activeWorkspaceDir, runtime);
   }
   return runtime;
 }
@@ -4178,6 +4191,20 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
   if (
     wave2RouteCtx.path.startsWith('/api/workbench/phase58/') &&
     await handleDesktopPhase58HibernationRoutes(wave2RouteCtx, phase58ForWorkspace(), {
+      userDataDir: USER_DATA_DIR,
+      repoRoot: REPO_ROOT,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      operator: operatorAuthority,
+      onEvent: (type, payload) => panelEventBus.publish(type, payload),
+    })
+  ) {
+    return;
+  }
+
+  // Phase 59 / Sprint 59.0.2 (`V9-17`) — Desktop Declarative Swarm Protocols & Budgeted Message Bus
+  if (
+    wave2RouteCtx.path.startsWith('/api/workbench/phase59/') &&
+    await handleDesktopPhase59SwarmProtocolRoutes(wave2RouteCtx, phase59ForWorkspace, {
       userDataDir: USER_DATA_DIR,
       repoRoot: REPO_ROOT,
       getActiveWorkspaceDir: () => activeWorkspaceDir,

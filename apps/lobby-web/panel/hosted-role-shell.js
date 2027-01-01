@@ -2071,6 +2071,18 @@ export async function initHostedRolePanelShell(readSession) {
       .catch((err) => refresh(err.serverError || 'Could not update connected repository.'));
   });
 
+  root.addEventListener('keydown', event => {
+    const tab = event.target.closest?.('[data-p59-proto]');
+    if (!tab) return;
+    const tabs = Array.from(tab.parentElement.querySelectorAll('[data-p59-proto]'));
+    const i = tabs.indexOf(tab);
+    const next = { ArrowLeft: (i + tabs.length - 1) % tabs.length, ArrowRight: (i + 1) % tabs.length,
+      Home: 0, End: tabs.length - 1 }[event.key];
+    if (typeof next !== 'number') return;
+    event.preventDefault();
+    tabs[next].click();
+  });
+
   root.addEventListener('click', (event) => {
     const link = event.target.closest('a[data-panel-link]');
     if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.button === 0) {
@@ -2820,6 +2832,76 @@ export async function initHostedRolePanelShell(readSession) {
           if (model !== prior) return;
           processFlowUiState.p58LiveBusy = false;
           rerenderHostedProcessFlowInPlace('[data-testid="hosted-p58-load-live"]');
+        });
+      return;
+    }
+    if (model && action === 'pf-p59-mode') {
+      const nextMode = btn.getAttribute('data-p59-mode') === 'live' ? 'live' : 'compare';
+      const canRead = !['guest', 'visitor', 'invited'].includes(model.role);
+      processFlowUiState.p59Mode = nextMode === 'live' && canRead ? 'live' : 'compare';
+      rerenderHostedProcessFlowInPlace(`[data-testid="hosted-p59-mode-${processFlowUiState.p59Mode}"]`);
+      return;
+    }
+    if (model && action === 'pf-p59-proto') {
+      const proto = btn.getAttribute('data-p59-proto') || 'adversarial_debate';
+      processFlowUiState.p59Mode = 'compare';
+      processFlowUiState.p59Protocol = proto;
+      processFlowUiState.announcement = `Viewing ${proto} protocol comparison.`;
+      rerenderHostedProcessFlowInPlace(`[data-testid="hosted-p59-tab-${proto}"]`);
+      return;
+    }
+    if (model && action === 'pf-p59-load-live') {
+      const canRead = !['guest', 'visitor', 'invited'].includes(model.role);
+      if (!canRead || !model.session?.token || processFlowUiState.p59LiveBusy) return;
+      const prior = model;
+      processFlowUiState.p59Mode = 'live';
+      processFlowUiState.p59LiveBusy = true;
+      processFlowUiState.p59LiveError = null;
+      rerenderHostedProcessFlowInPlace('[data-testid="hosted-p59-load-live"]');
+      void request(`${prior.base}swarm-protocols/status`, prior.session)
+        .then((res) => {
+          if (model !== prior) return;
+          processFlowUiState.p59LiveStatus = res;
+          processFlowUiState.p59LiveError = null;
+          processFlowUiState.announcement = `Loaded live hosted swarm protocols (${res.runCount} runs).`;
+        })
+        .catch((err) => {
+          if (model !== prior) return;
+          processFlowUiState.p59LiveStatus = null;
+          processFlowUiState.p59LiveError = err?.message || 'Unable to load live hosted swarm protocols.';
+        })
+        .finally(() => {
+          if (model !== prior) return;
+          processFlowUiState.p59LiveBusy = false;
+          rerenderHostedProcessFlowInPlace('[data-testid="hosted-p59-load-live"]');
+        });
+      return;
+    }
+    if (model && action === 'pf-p59-run-compare') {
+      const canRead = !['guest', 'visitor', 'invited'].includes(model.role);
+      if (!canRead || !model.session?.token || processFlowUiState.p59LiveBusy) return;
+      const prior = model;
+      processFlowUiState.p59Mode = 'live';
+      processFlowUiState.p59LiveBusy = true;
+      processFlowUiState.p59LiveError = null;
+      rerenderHostedProcessFlowInPlace('[data-testid="hosted-p59-run-compare"]');
+      void request(`${prior.base}swarm-protocols/compare`, prior.session, undefined, {}, 'POST')
+        .then(() => request(`${prior.base}swarm-protocols/status`, prior.session))
+        .then((res) => {
+          if (model !== prior) return;
+          processFlowUiState.p59LiveStatus = res;
+          processFlowUiState.p59LiveError = null;
+          processFlowUiState.announcement = 'Executed live server-side 3-protocol comparison ($0).';
+        })
+        .catch((err) => {
+          if (model !== prior) return;
+          processFlowUiState.p59LiveStatus = null;
+          processFlowUiState.p59LiveError = err?.message || 'Unable to run 3-protocol comparison.';
+        })
+        .finally(() => {
+          if (model !== prior) return;
+          processFlowUiState.p59LiveBusy = false;
+          rerenderHostedProcessFlowInPlace('[data-testid="hosted-p59-load-live"]');
         });
       return;
     }

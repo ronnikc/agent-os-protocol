@@ -147,6 +147,10 @@ import { handleEventHistoryRoutes } from './routes/event-history-routes.js';
 import { handleHostedMachinesEnvironmentsRoutes } from './routes/machines-environments-routes.js';
 import { handleHostedHibernationRoutes } from './routes/hibernation-routes.js';
 import {
+  handleHostedSwarmProtocolRoutes,
+  type HostedSwarmProtocolState,
+} from './routes/swarm-protocols-routes.js';
+import {
   handleHostedPhase52LearningRoutes,
   type HostedPhase52LobbyState,
 } from './routes/phase52-learning-routes.js';
@@ -934,6 +938,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const hostedEventHistoryRateLimits = new Map<string, number[]>();
   const hostedMachinesRegistriesByLobby = new Map<string, PairedExecutionNodeRegistry>();
   const hostedHibernationByLobby = new Map<string, WorkerSlotMultiplexer>();
+  const hostedSwarmProtocolsByLobby = new Map<string, HostedSwarmProtocolState>();
   const hostedPhase52StateByLobby = new Map<string, HostedPhase52LobbyState>();
   const hostedPhase54QueuesByLobby = createHostedPhase54QueueMap();
   const processFlowStreamHub = new HostedProcessFlowStreamHub();
@@ -6628,6 +6633,29 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           json,
           pairedRegistry: id => hostedMachinesRegistriesByLobby.get(id),
           multiplexersByLobby: hostedHibernationByLobby,
+          nowMs: options.processFlowNowMs,
+        })
+      ) {
+        return;
+      }
+    }
+
+    // Phase 59 / Sprint 59.0.2 (`V9-17`) — Hosted Declarative Swarm Protocols & Budgeted Message Bus (6-role RBAC)
+    if (path.includes('/swarm-protocols/')) {
+      if (
+        await handleHostedSwarmProtocolRoutes({
+          path,
+          req,
+          res,
+          store,
+          scopedLobby,
+          isVerifiedPlatformAdminReq,
+          verifiedAdminIdentity,
+          sessionIdentity,
+          isLobbyManager,
+          readBody,
+          json,
+          statesByLobby: hostedSwarmProtocolsByLobby,
           nowMs: options.processFlowNowMs,
         })
       ) {

@@ -191,6 +191,14 @@ function checkCoverage() {
     return file;
   }
 
+  // Phase 59 E59-06 carries the previous three releases forward on both platforms.
+  for (const name of ['phase56', 'phase57', 'phase58']) suite(name);
+  const swarmGate = readFileSync(suite('phase59'), 'utf8');
+  for (const name of ['swarm-message-bus', 'swarm-protocols', 'protocol-ui']) {
+    const file = 'agent-os/scripts/verify-phase59-' + name + '.ts';
+    assert.ok(swarmGate.includes(file) && existsSync(file), 'Missing Phase 59 regression suite: ' + file);
+  }
+
   const baseline = register('docs/phase-42/evidence-template.csv', 22);
   const candidate = register('docs/phase-42/candidate-evidence-116.csv', 22);
   const phase42 = [

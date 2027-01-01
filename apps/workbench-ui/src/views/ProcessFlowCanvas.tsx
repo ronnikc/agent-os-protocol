@@ -46,6 +46,7 @@ import {
 } from '../api';
 
 import { ElasticSlotDensityPanel } from './ElasticSlotDensityPanel';
+import { SwarmProtocolComparisonPanel } from './SwarmProtocolComparisonPanel';
 
 export type ProcessFlowFilterId = 'all' | 'waiting_for_user' | 'done_to_review' | 'working';
 export type ProcessFlowViewMode = 'flow' | 'board';
@@ -1586,6 +1587,7 @@ export function ProcessFlowCanvas({
         )}
       </dialog>
       <ElasticSlotDensityPanel disableLiveFetch={Boolean(disableLiveStream || snapshotOverride)} />
+      <SwarmProtocolComparisonPanel disableLiveFetch={Boolean(disableLiveStream || snapshotOverride)} />
     </section>
   );
 }
