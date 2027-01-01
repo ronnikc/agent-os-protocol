@@ -6,6 +6,9 @@
 // A client asks for the test receipt and gets HTTP 402 with a quote. It pays the quoted amount as a normal
 // Concordium transfer and repeats the request with the transaction hash. The service holds no key and stores
 // nothing: every answer is read from the chain through Concordium's public wallet proxy.
+//
+// With ?network=base-sepolia the price is in test USDC and follows the "exact" scheme of x402: the client signs
+// the payment, and the public facilitator of x402.org checks it, sends it to the chain and pays the gas.
 
 import { createHash, randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -13,6 +16,15 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 export const X402_PATH = '/concordium-agent-wallet/x402';
 export const TESTERS_PATH = '/api/agent-wallet-testers.json';
 export const SITE_ORIGIN = 'https://agent-os-protocol.com';
+
+/** Test money only. The official USDC contract of Circle on Base Sepolia. */
+export const USDC_NETWORK = 'base-sepolia';
+export const USDC_OFFER = {
+  scheme: 'exact', network: 'eip155:84532', asset: '0x036CbD53842c5426634e7929541eC2318f3dCF7e', amount: '10000',
+  payTo: '0x8d1073a0b5cf1e35Fed57eDf40e758e326BD2271', maxTimeoutSeconds: 300, extra: { name: 'USDC', version: '2' },
+} as const;
+const FACILITATOR = 'https://x402.org/facilitator/settle';
+const RECEIPTS_KEPT = 1000;
 
 type NetworkName = 'mainnet' | 'testnet';
 interface Network { caip2: string; proxy: string; scan: string; payTo: string }
@@ -97,6 +109,12 @@ export function createAgentWalletX402(options: { fetch?: typeof fetch; now?: () 
   let minute = 0;
   let checks = 0;
 
+  function tooBusy() {
+    const current = Math.floor(now() / 60_000);
+    if (current !== minute) { minute = current; checks = 0; }
+    return ++checks > MAX_CHECKS_PER_MINUTE;
+  }
+
   async function read(network: NetworkName, path: string): Promise<any> {
     const response = await request(NETWORKS[network].proxy + path, {
       headers: { accept: 'application/json' },
@@ -140,9 +158,7 @@ export function createAgentWalletX402(options: { fetch?: typeof fetch; now?: () 
       return send(res, 400, { error: 'invalid_payment', message: 'The payment header needs orderId from the quote and txHash, the 64 character transaction hash.' }, {}, head);
     }
     const order = orderId as string;
-    const current = Math.floor(now() / 60_000);
-    if (current !== minute) { minute = current; checks = 0; }
-    if (++checks > MAX_CHECKS_PER_MINUTE) {
+    if (tooBusy()) {
       return send(res, 503, { error: 'busy', message: 'Try the same request again in a minute. Do not pay again.' }, { 'Retry-After': '60' }, head);
     }
     const { payTo, caip2, scan } = NETWORKS[network];
@@ -169,6 +185,66 @@ export function createAgentWalletX402(options: { fetch?: typeof fetch; now?: () 
       explorer: `${scan}transactions?dcount=1&dentity=transaction&dhash=${transaction}`,
       testers: `${SITE_ORIGIN}/concordium-agent-wallet/#testers`,
     }, { 'PAYMENT-RESPONSE': encode({ success: true, transaction, network: caip2, payer: status.sender }) }, head);
+  }
+
+  /** One answer per signed payment, so that a repeated request gets the same receipt and is not settled twice. */
+  const settled = new Map<string, Promise<{ status: number; body: Record<string, unknown> }>>();
+
+  async function settle(paymentPayload: unknown, payer: string) {
+    let answer;
+    try {
+      const response = await request(FACILITATOR, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(30_000),
+        body: JSON.stringify({ x402Version: 2, paymentPayload, paymentRequirements: USDC_OFFER }),
+      });
+      answer = await response.json() as Record<string, unknown>;
+      if (typeof answer?.success !== 'boolean') throw new Error(`facilitator answered ${response.status}`);
+    } catch {
+      return { status: 503, body: { error: 'facilitator_unavailable', message: 'The payment could not be checked. Repeat the same request with the same signature. Do not sign a new payment.' } };
+    }
+    if (!answer.success || !/^0x[0-9a-f]{64}$/i.test(String(answer.transaction))) {
+      const reason = /^[a-z0-9_]{1,80}$/.test(String(answer.errorReason)) ? answer.errorReason : 'unknown';
+      return { status: 402, body: { error: 'payment_refused', reason, message: 'The facilitator did not accept this payment. Look at the payment in the wallet before you pay again.' } };
+    }
+    return { status: 200, body: {
+      receipt: 'Agent OS Wallet test', status: 'paid', network: USDC_NETWORK, payer, payTo: USDC_OFFER.payTo,
+      amount: '0.010000 USDC', transaction: answer.transaction, paidAt: new Date(now()).toISOString(),
+      explorer: `https://sepolia.basescan.org/tx/${answer.transaction}`,
+    } };
+  }
+
+  async function handleUsdc(req: IncomingMessage, res: ServerResponse) {
+    const head = req.method === 'HEAD';
+    const url = `${SITE_ORIGIN}${X402_PATH}?network=${USDC_NETWORK}`;
+    const offer = { x402Version: 2, resource: { url, description: 'Agent OS Wallet test receipt (Base Sepolia, test money)', mimeType: 'application/json' }, accepts: [USDC_OFFER] };
+    const demand = (error: string, body: object) => send(res, 402, { ...offer, error, ...body }, { 'PAYMENT-REQUIRED': encode({ ...offer, error }) }, head);
+    const raw = req.headers['payment-signature'];
+    if (raw === undefined) {
+      return demand('payment_required', { message: 'Sign the offer with the "exact" scheme of x402. Then repeat the request with the header PAYMENT-SIGNATURE. An agent passes the header PAYMENT-REQUIRED to the tool pay_x402 of its wallet.' });
+    }
+    let payment: any;
+    try { payment = typeof raw === 'string' && raw.length <= 8192 ? JSON.parse(Buffer.from(raw, 'base64').toString('utf8')) : null; } catch { payment = null; }
+    const { accepted, payload } = payment ?? {};
+    const { authorization: a, signature } = payload ?? {};
+    const same = (x: unknown, y: string) => typeof x === 'string' && x.toLowerCase() === y.toLowerCase();
+    const valid = payment?.x402Version === 2 && /^0x[0-9a-f]{130}$/i.test(signature) && /^0x[0-9a-f]{64}$/i.test(a?.nonce) && /^0x[0-9a-f]{40}$/i.test(a?.from) &&
+      accepted?.scheme === USDC_OFFER.scheme && accepted.network === USDC_OFFER.network && accepted.amount === USDC_OFFER.amount && a.value === USDC_OFFER.amount &&
+      same(accepted.asset, USDC_OFFER.asset) && same(accepted.payTo, USDC_OFFER.payTo) && same(a.to, USDC_OFFER.payTo);
+    if (!valid) return send(res, 400, { error: 'invalid_payment', message: 'The header PAYMENT-SIGNATURE does not hold a signed payment for this offer.' }, {}, head);
+    const key = createHash('sha256').update(raw as string).digest('hex');
+    let result = settled.get(key);
+    if (!result) {
+      if (tooBusy()) return send(res, 503, { error: 'busy', message: 'Repeat the same request in a minute. Do not sign a new payment.' }, { 'Retry-After': '60' }, head);
+      result = settle(payment, a.from);
+      settled.set(key, result);
+      if (settled.size > RECEIPTS_KEPT) settled.delete(settled.keys().next().value!);
+    }
+    const { status, body } = await result;
+    if (status !== 200) settled.delete(key);
+    if (status === 402) return demand(String(body.error), body);
+    send(res, status, body, status === 200
+      ? { 'PAYMENT-RESPONSE': encode({ success: true, transaction: body.transaction, network: USDC_OFFER.network, payer: a.from, amount: USDC_OFFER.amount }) }
+      : { 'Retry-After': '10' }, head);
   }
 
   async function loadTesters(network: NetworkName): Promise<TesterList> {
@@ -216,13 +292,14 @@ export function createAgentWalletX402(options: { fetch?: typeof fetch; now?: () 
       return true;
     }
     const name = url.searchParams.get('network') ?? 'mainnet';
-    if (name !== 'mainnet' && name !== 'testnet') {
-      send(res, 400, { error: 'unknown_network', message: 'Use mainnet or testnet.' });
+    const usdc = name === USDC_NETWORK && path === X402_PATH;
+    if (!usdc && name !== 'mainnet' && name !== 'testnet') {
+      send(res, 400, { error: 'unknown_network', message: 'Use mainnet, testnet or base-sepolia.' });
       return true;
     }
-    const work = path === X402_PATH
-      ? handleX402(req, res, name)
-      : testers(name).then(
+    const work = usdc ? handleUsdc(req, res) : path === X402_PATH
+      ? handleX402(req, res, name as NetworkName)
+      : testers(name as NetworkName).then(
           value => send(res, 200, value, { 'Cache-Control': 'public, max-age=15' }, req.method === 'HEAD'),
           () => send(res, 503, { error: 'chain_unavailable' }, { 'Retry-After': '30' }, req.method === 'HEAD'));
     work.catch(() => { if (!res.headersSent) send(res, 500, { error: 'internal_error', message: 'Repeat the same request. Do not pay again.' }); else res.end(); });

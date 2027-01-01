@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { NETWORKS, TESTERS_PATH, X402_PATH, amountFor, createAgentWalletX402, isTestAmount, newOrderId } from '../../apps/website/agent-wallet-x402.ts';
+import { NETWORKS, TESTERS_PATH, USDC_OFFER, X402_PATH, amountFor, createAgentWalletX402, isTestAmount, newOrderId } from '../../apps/website/agent-wallet-x402.ts';
 
 let clock = Date.UTC(2027, 0, 5, 12);
 let offline = false;
@@ -12,7 +12,14 @@ let calls = 0;
 const chain = new Map<string, any>();
 let transfers: any[] = [];
 const iso = (ms: number) => new Date(ms).toISOString();
-const proxy = (async (input: any) => {
+const settlements: any[] = [];
+let settleAnswer: any;
+const proxy = (async (input: any, init: any) => {
+  if (String(input) === 'https://x402.org/facilitator/settle') {
+    settlements.push(JSON.parse(init.body));
+    if (!settleAnswer) throw new Error('offline');
+    return new Response(JSON.stringify(settleAnswer));
+  }
   calls++;
   if (offline) throw new Error('offline');
   const path = new URL(String(input)).pathname;
@@ -132,13 +139,55 @@ try {
     assert.equal((await get(X402_PATH, undefined, 'HEAD')).status, 402);
     assert.equal((await fetch(base + '/concordium-agent-wallet/')).status, 418);
   });
+  const usdcPath = `${X402_PATH}?network=base-sepolia`;
+  const from = `0x${'11'.repeat(20)}`;
+  const signed = (change: (p: any) => void = () => {}) => {
+    const p: any = { x402Version: 2, accepted: structuredClone(USDC_OFFER), payload: { signature: `0x${'22'.repeat(65)}`, authorization: { from, to: USDC_OFFER.payTo, value: USDC_OFFER.amount, validAfter: '0', validBefore: '1', nonce: `0x${'33'.repeat(32)}` } } };
+    change(p);
+    return Buffer.from(JSON.stringify(p)).toString('base64');
+  };
+  await check('the USDC offer is for 0.01 test USDC on Base Sepolia only', async () => {
+    const r = await get(usdcPath);
+    assert.equal(r.status, 402);
+    const [offer] = unwrap(r.headers.get('payment-required')).accepts;
+    assert.deepEqual([offer.network, offer.asset, offer.amount, offer.scheme], ['eip155:84532', '0x036CbD53842c5426634e7929541eC2318f3dCF7e', '10000', 'exact']);
+    assert.equal((await get(`${TESTERS_PATH}?network=base-sepolia`)).status, 400);
+  });
+  await check('a payment for another offer never reaches the facilitator', async () => {
+    for (const bad of ['', 'x', 'bnVsbA==', signed(p => { p.accepted.amount = '1'; }), signed(p => { p.payload.authorization.value = '1'; }), signed(p => { p.payload.authorization.to = from; }),
+      signed(p => { p.accepted.network = 'eip155:8453'; }), signed(p => { p.accepted.asset = from; }), signed(p => { p.payload.signature = '0x'; }), signed(p => { delete p.payload; }), signed(p => { p.x402Version = 1; })]) {
+      assert.equal((await get(usdcPath, bad)).status, 400, bad);
+    }
+    assert.equal(settlements.length, 0);
+  });
+  await check('a lost answer says to repeat with the same signature, and a refusal gives no receipt', async () => {
+    const lost = await get(usdcPath, signed());
+    assert.equal(lost.status, 503);
+    assert.match(lost.body.message, /Do not sign a new payment/);
+    settleAnswer = { success: false, errorReason: 'insufficient_funds', transaction: '' };
+    const refused = await get(usdcPath, signed());
+    assert.equal(refused.status, 402);
+    assert.equal(refused.body.reason, 'insufficient_funds');
+    assert.ok(refused.headers.get('payment-required') && !refused.headers.get('payment-response'));
+  });
+  await check('a settled payment gets one receipt, also when asked twice at once or later', async () => {
+    const before = settlements.length;
+    settleAnswer = { success: true, transaction: `0x${'44'.repeat(32)}`, network: 'eip155:84532', payer: from };
+    const answers = [...await Promise.all([get(usdcPath, signed()), get(usdcPath, signed())]), await get(usdcPath, signed())];
+    for (const r of answers) {
+      assert.equal(r.status, 200);
+      assert.equal(unwrap(r.headers.get('payment-response')).transaction, settleAnswer.transaction);
+    }
+    assert.equal(settlements.length, before + 1);
+    assert.deepEqual(settlements.at(-1).paymentRequirements, USDC_OFFER);
+  });
   await check('chain lookups are limited per minute', async () => {
     clock += 60_000;
     let last = 0;
     for (let i = 0; i < 121; i++) last = (await get(X402_PATH, { orderId, txHash: hash })).status;
     assert.equal(last, 503);
   });
-  console.log(`Agent Wallet x402 service: ${passed}/11 checks passed`);
+  console.log(`Agent Wallet x402 service: ${passed}/15 checks passed`);
 } finally {
   server.close();
 }
