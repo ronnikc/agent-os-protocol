@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; font-src 'self'; media-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">
+  <title>Offline 100-Actor / 20-Worker Fleet Handoff Replay (Zero Network · $0) | Agent OS Protocol</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./fleet-handoff-replay.css">
+</head>
+<body>
+  <a class="fhr-skip-link" href="#fleet-replay-root">Skip to 100/20 Fleet Handoff Replay</a>
+
+  <header class="fhr-top">
+    <div class="fhr-top-inner">
+      <div class="fhr-badge-row">
+        <span class="fhr-badge fhr-badge-mint">Agent OS Protocol · Phase 58</span>
+        <span class="fhr-badge fhr-badge-neutral">connect-src 'none' · Browse only · $0</span>
+        <span class="fhr-badge fhr-badge-amber" data-testid="fhr-capacity-badge">Capacity sharing only (5:1) — NOT 5x single-task speedup</span>
+      </div>
+      <h1>100-Actor / 20-Worker Fleet Handoff Replay (Offline · Zero Keys)</h1>
+      <p class="fhr-subtitle">
+        Bundled deterministic replay (<code>offline_synthetic_replay</code> · seed <code>agent-os-p58-fleet-100x20-v1</code>).
+        Inspect signed AES-256-GCM + Ed25519 hibernation checkpoints, strict 20-slot ceiling enforcement,
+        <code>409 WORK_UNIT_FENCED</code> stale-worker fencing, canary slot zeroization, fail-closed cleanup quarantine,
+        and byte/row-verified cross-worker migration with zero network calls. Kept strictly distinct from live
+        <code>20/4</code> multiplexer runs (<code>live_measured_multiplexer</code>) and separate hardware observations.
+      </p>
+      <div class="fhr-controls" role="group" aria-label="Fleet replay controls" data-testid="fhr-controls">
+        <button type="button" class="fhr-btn fhr-btn-primary" data-action="toggle-play" data-testid="fhr-play-btn">Play</button>
+        <button type="button" class="fhr-btn" data-action="prev-step" data-testid="fhr-prev-btn">Prev Frame</button>
+        <button type="button" class="fhr-btn" data-action="next-step" data-testid="fhr-next-btn">Next Frame</button>
+        <button type="button" class="fhr-btn" data-step="0" data-testid="fhr-step-0">1. Cold Start (20/20)</button>
+        <button type="button" class="fhr-btn" data-step="3" data-testid="fhr-step-3">4. Cross-Worker Migration</button>
+        <button type="button" class="fhr-btn" data-step="4" data-testid="fhr-step-4">5. Slot Quarantine</button>
+        <button type="button" class="fhr-btn" data-step="11" data-testid="fhr-step-11">12. 100/100 Complete</button>
+        <button type="button" class="fhr-btn fhr-btn-reset" data-action="reset" data-testid="fhr-reset-btn">Reset</button>
+        <a class="fhr-btn fhr-link-back" href="/proof-pack/">Back to Proof Pack</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="fleet-replay-root" class="fhr-main" tabindex="-1"></main>
+
+  <script src="./fleet-handoff-replay.js" defer></script>
+</body>
+</html>

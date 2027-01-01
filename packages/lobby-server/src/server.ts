@@ -86,6 +86,7 @@ import { HostedTreasuryWorker } from './hosted/hosted-treasury-worker.js';
 import { HostedTaskRunner } from './hosted/hosted-task-runner.js';
 import {
   loadEnv,
+  WorkerSlotMultiplexer,
   isRegistryResolved,
   DEFAULT_ROOM_ID,
   MAX_WS_PAYLOAD_BYTES,
@@ -144,6 +145,7 @@ import { handleHostedCollaborationPreviewRoutes } from './routes/collaboration-p
 import { handleProjectContextRoutes } from './routes/project-context-routes.js';
 import { handleEventHistoryRoutes } from './routes/event-history-routes.js';
 import { handleHostedMachinesEnvironmentsRoutes } from './routes/machines-environments-routes.js';
+import { handleHostedHibernationRoutes } from './routes/hibernation-routes.js';
 import {
   handleHostedPhase52LearningRoutes,
   type HostedPhase52LobbyState,
@@ -931,6 +933,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const hostedEventHistoryEtagCache = new Map<string, PrEtagCacheEntry>();
   const hostedEventHistoryRateLimits = new Map<string, number[]>();
   const hostedMachinesRegistriesByLobby = new Map<string, PairedExecutionNodeRegistry>();
+  const hostedHibernationByLobby = new Map<string, WorkerSlotMultiplexer>();
   const hostedPhase52StateByLobby = new Map<string, HostedPhase52LobbyState>();
   const hostedPhase54QueuesByLobby = createHostedPhase54QueueMap();
   const processFlowStreamHub = new HostedProcessFlowStreamHub();
@@ -6351,8 +6354,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     );
     if (scopedLobby?.visibility === 'private' && !isJoinInviteRoute && !isAgentCursorBearerRoute && !isVerifiedPlatformAdminReq) {
       const identity = sessionIdentity(scopedLobby.lobby_id);
-      if (!identity) return json({ error: 'authentication required' }, 401);
+      if (!identity) {
+        res.setHeader('Cache-Control', 'private, no-store');
+        return json({ error: 'authentication required' }, 401);
+      }
       if (!(await hasPrivateMembership(scopedLobby, identity)) && !(await isLobbyManager(store, scopedLobby.lobby_id, identity))) {
+        res.setHeader('Cache-Control', 'private, no-store');
         return json({ error: 'private lobby membership required' }, 403);
       }
     }
@@ -6598,6 +6605,30 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           readBody,
           json,
           registriesByLobby: hostedMachinesRegistriesByLobby,
+        })
+      ) {
+        return;
+      }
+    }
+
+    // Phase 58 / Sprint 58.0.2 (`V9-15`) — Hosted Elastic Actor Hibernation & Worker-Slot Multiplexer (6-role RBAC)
+    if (path.includes('/hibernation/')) {
+      if (
+        await handleHostedHibernationRoutes({
+          path,
+          req,
+          res,
+          store,
+          scopedLobby,
+          isVerifiedPlatformAdminReq,
+          verifiedAdminIdentity,
+          sessionIdentity,
+          isLobbyManager,
+          readBody,
+          json,
+          pairedRegistry: id => hostedMachinesRegistriesByLobby.get(id),
+          multiplexersByLobby: hostedHibernationByLobby,
+          nowMs: options.processFlowNowMs,
         })
       ) {
         return;

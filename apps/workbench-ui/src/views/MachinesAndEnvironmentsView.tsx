@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw, Server, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { extractErrorMessage, fetchJson } from '../api';
+import { ElasticSlotDensityPanel } from './ElasticSlotDensityPanel';
 
 interface PairedNodeView {
   nodeId: string;
@@ -581,6 +582,7 @@ export function MachinesAndEnvironmentsView() {
           </p>
         </div>
       </div>
+      <ElasticSlotDensityPanel />
     </section>
   );
 }

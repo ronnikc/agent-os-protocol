@@ -48,7 +48,96 @@ export function createHostedProcessFlowState() {
     transportOffline: false,
     lastObservedAt: null,
     announcement: '',
+    p58Mode: 'replay', // 'live' | 'replay'
+    p58Step: 0,
+    p58LiveStatus: null,
+    p58LiveError: null,
+    p58LiveBusy: false,
   };
+}
+
+const HOSTED_FLEET_REPLAY_STEPS = [
+  { idx: 0, title: 'Wave 1 Cold Start (20 / 20 Slots)', active: 20, peak: 20, hibernated: 0, queued: 80, completed: 0, quarantined: 0, fenced: 0, highlight: 'Hard ceiling enforced: 20 active leases across 4 pools (capacitySharingOnly: true).' },
+  { idx: 1, title: 'Wait-Gate Hibernation & Zeroization', active: 20, peak: 20, hibernated: 10, queued: 70, completed: 0, quarantined: 0, fenced: 10, highlight: 'Actors 001–010 checkpoint AES-256-GCM + Ed25519 bundles, fence old leases, and yield slots 01–10.' },
+  { idx: 2, title: 'Wave 1 Completions & Queue Advance', active: 20, peak: 20, hibernated: 10, queued: 60, completed: 10, quarantined: 0, fenced: 20, highlight: '10 completed, 20 running, 10 hibernated, 60 queued — peak leases remain 20.' },
+  { idx: 3, title: 'Cross-Worker Migration After Gate Clear', active: 20, peak: 20, hibernated: 10, queued: 50, completed: 20, quarantined: 0, fenced: 40, highlight: 'actor-001 migrates worker-01 -> worker-20 with byte & row SHA-256 verification; stale lease -> 409 WORK_UNIT_FENCED.' },
+  { idx: 4, title: 'Cleanup-Failure Quarantine (worker-09)', active: 19, peak: 20, hibernated: 0, queued: 50, completed: 31, quarantined: 1, fenced: 51, highlight: 'worker-09 cleanup fault quarantined fail-closed (500 SLOT_CLEANUP_FAILED); 19 healthy slots continue cleanly.' },
+  { idx: 5, title: 'Operator Quarantine Release & Wave 3', active: 20, peak: 20, hibernated: 0, queued: 40, completed: 40, quarantined: 0, fenced: 60, highlight: 'Operator re-scrub verifies worker-09 clean; all 20 slots healthy.' },
+  { idx: 6, title: 'Mid-Fleet Multiplexing Wave (50 Done)', active: 20, peak: 20, hibernated: 5, queued: 25, completed: 50, quarantined: 0, fenced: 75, highlight: 'Live ACL, node trust, local_only, and budget rechecked before every resume.' },
+  { idx: 7, title: 'Clarification Resumes & Wave 4', active: 20, peak: 20, hibernated: 0, queued: 20, completed: 60, quarantined: 0, fenced: 85, highlight: 'Actors 051–055 migrate Local Desktop -> Direct LAN after clarification.' },
+  { idx: 8, title: 'Wave 5 Advance (Actors 081–090)', active: 20, peak: 20, hibernated: 0, queued: 10, completed: 70, quarantined: 0, fenced: 95, highlight: '70/100 completed; 10 remaining in queue.' },
+  { idx: 9, title: 'Final Queue Drain (Actors 091–100)', active: 20, peak: 20, hibernated: 0, queued: 0, completed: 80, quarantined: 0, fenced: 105, highlight: '80/100 completed, 20/20 active, 0 queued — 5:1 capacity sharing sustained.' },
+  { idx: 10, title: 'Tail Rebalance Migration', active: 10, peak: 20, hibernated: 0, queued: 0, completed: 90, quarantined: 0, fenced: 120, highlight: '90/100 completed; 30 verified cross-worker migration hops total.' },
+  { idx: 11, title: '100 / 100 Completed — All 20 Slots Idle', active: 0, peak: 20, hibernated: 0, queued: 0, completed: 100, quarantined: 0, fenced: 130, highlight: 'Capacity sharing only (5:1 ratio) — NOT a 5x single-task speedup. Offline synthetic replay.' },
+];
+
+export const HOSTED_FLEET_REPLAY_FRAME_COUNT = HOSTED_FLEET_REPLAY_STEPS.length;
+
+function renderHostedElasticSlotSection(uiState, opts) {
+  const canReadAuth = Boolean(opts?.canReadAuth);
+  const p58Mode = uiState?.p58Mode === 'live' && canReadAuth ? 'live' : 'replay';
+  const stepIdx = Math.min(HOSTED_FLEET_REPLAY_STEPS.length - 1, Math.max(0, Number(uiState?.p58Step ?? 0) || 0));
+  const frame = HOSTED_FLEET_REPLAY_STEPS[stepIdx];
+  const live = uiState?.p58LiveStatus;
+  const liveErr = uiState?.p58LiveError;
+  const liveBusy = Boolean(uiState?.p58LiveBusy);
+
+  const liveHtml = canReadAuth
+    ? `<div class="p58-hosted-live" data-testid="hosted-p58-live-view">
+        <div class="p58-hosted-actions">
+          <button type="button" class="p39-btn-secondary p39-btn-sm" data-action="pf-p58-load-live" data-testid="hosted-p58-load-live"${liveBusy ? ' disabled' : ''}>${live ? 'Refresh live slots' : 'Inspect live slots'}</button>
+          <span class="p58-hosted-pill">Evidence: live_measured_multiplexer</span>
+        </div>
+        ${liveErr ? `<p class="p58-hosted-error" role="alert" data-testid="hosted-p58-live-error">${esc(liveErr)}</p>` : ''}
+        ${
+          live
+            ? `<dl class="p58-hosted-kpis" data-testid="hosted-p58-live-kpis">
+                <div><dt>Active / Ceiling</dt><dd>${esc(live.activeLeaseCount)} / ${esc(live.maxActiveSlots)}</dd></div>
+                <div><dt>Peak Leases</dt><dd>${esc(live.peakSimultaneousLeases)}</dd></div>
+                <div><dt>Actors (Done)</dt><dd>${esc(live.totalActors)} (${esc(live.completedActors)})</dd></div>
+                <div><dt>Hibernated / Fenced</dt><dd>${esc(live.hibernatedActors)} / ${esc(live.fencedLeaseCount)}</dd></div>
+                <div><dt>Quarantined</dt><dd>${esc(live.quarantinedSlotCount)}</dd></div>
+                <div><dt>Access Mode</dt><dd>${live.canManage ? 'Manager' : 'Read-only'}</dd></div>
+              </dl>`
+            : '<p class="p58-hosted-note">Click “Inspect live slots” to query this lobby’s authenticated elastic multiplexer (zero unsolicited fetches).</p>'
+        }
+      </div>`
+    : '<p class="p58-hosted-note" data-testid="hosted-p58-guest-note">Sign in as a workspace member to inspect live hosted slots. The bundled 100/20 offline replay below runs with zero network calls.</p>';
+
+  const replayHtml = `<div class="p58-hosted-replay" data-testid="hosted-p58-replay-view">
+      <div class="p58-hosted-actions">
+        <button type="button" class="p39-btn-secondary p39-btn-sm" data-action="pf-p58-step" data-step="${esc(Math.max(0, stepIdx - 1))}" data-testid="hosted-p58-prev"${stepIdx <= 0 ? ' disabled' : ''}>Prev</button>
+        <button type="button" class="p39-btn-secondary p39-btn-sm" data-action="pf-p58-step" data-step="${esc(Math.min(HOSTED_FLEET_REPLAY_STEPS.length - 1, stepIdx + 1))}" data-testid="hosted-p58-next"${stepIdx >= HOSTED_FLEET_REPLAY_STEPS.length - 1 ? ' disabled' : ''}>Next</button>
+        <button type="button" class="p39-btn-secondary p39-btn-sm" data-action="pf-p58-step" data-step="3" data-testid="hosted-p58-jump-mig">Migration</button>
+        <button type="button" class="p39-btn-secondary p39-btn-sm" data-action="pf-p58-step" data-step="4" data-testid="hosted-p58-jump-quar">Quarantine</button>
+        <button type="button" class="p39-btn-secondary p39-btn-sm" data-action="pf-p58-step" data-step="11" data-testid="hosted-p58-jump-done">100/100</button>
+        <span class="p58-hosted-pill" data-testid="hosted-p58-replay-kind">offline_synthetic_replay · 0 network calls</span>
+      </div>
+      <p class="p58-hosted-frame-title" data-testid="hosted-p58-frame-title"><strong>Frame ${esc(frame.idx + 1)} / ${esc(HOSTED_FLEET_REPLAY_STEPS.length)}: ${esc(frame.title)}</strong></p>
+      <p class="p58-hosted-highlight">${esc(frame.highlight)}</p>
+      <dl class="p58-hosted-kpis" data-testid="hosted-p58-replay-kpis">
+        <div><dt>Active / Ceiling</dt><dd data-testid="hosted-p58-kpi-active">${esc(frame.active)} / 20</dd></div>
+        <div><dt>Peak Leases</dt><dd>${esc(frame.peak)}</dd></div>
+        <div><dt>Hibernated</dt><dd>${esc(frame.hibernated)}</dd></div>
+        <div><dt>Completed</dt><dd data-testid="hosted-p58-kpi-completed">${esc(frame.completed)} / 100</dd></div>
+        <div><dt>Quarantined</dt><dd>${esc(frame.quarantined)}</dd></div>
+        <div><dt>Fenced Leases</dt><dd>${esc(frame.fenced)}</dd></div>
+      </dl>
+    </div>`;
+
+  return `<section class="p58-hosted-shell" data-testid="hosted-p58-panel" aria-label="Elastic Actor Hibernation and 100/20 Fleet Replay">
+    <div class="p58-hosted-head">
+      <div>
+        <h4 class="p58-hosted-title">Elastic Actor Hibernation &amp; Slot Multiplexing</h4>
+        <span class="p58-hosted-badge" data-testid="hosted-p58-capacity-badge">Capacity sharing only (5:1) · NOT 5x single-task speedup · Browse only · $0</span>
+      </div>
+      <div class="p58-hosted-mode-row" role="group" aria-label="Hosted elastic slot view mode">
+        ${canReadAuth ? `<button type="button" class="p39-btn-secondary p39-btn-sm${p58Mode === 'live' ? ' is-active' : ''}" data-action="pf-p58-mode" data-p58-mode="live" aria-pressed="${p58Mode === 'live' ? 'true' : 'false'}" data-testid="hosted-p58-mode-live">Live Slots</button>` : ''}
+        <button type="button" class="p39-btn-secondary p39-btn-sm${p58Mode === 'replay' ? ' is-active' : ''}" data-action="pf-p58-mode" data-p58-mode="replay" aria-pressed="${p58Mode === 'replay' ? 'true' : 'false'}" data-testid="hosted-p58-mode-replay">100/20 Offline Replay</button>
+      </div>
+    </div>
+    ${p58Mode === 'live' ? liveHtml : replayHtml}
+  </section>`;
 }
 
 /**
@@ -596,6 +685,7 @@ export function renderHostedProcessFlow(snapshot, uiState = createHostedProcessF
           ${safeSnap?.observedAt ? `<span class="pf-obs-stamp" data-testid="pf-observed-at">Observed ${esc(safeSnap.observedAt)}</span>` : ''}
         </div>
       </footer>
+      ${renderHostedElasticSlotSection(uiState, opts)}
     </section>
   `;
 }
