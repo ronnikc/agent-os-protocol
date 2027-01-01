@@ -204,6 +204,7 @@ function renderShellPage(opts: {
     { id: 'quickstart', label: 'Quickstart', href: '/quickstart/' },
     { id: 'lobby', label: 'Lobby', href: 'https://lobby.agent-os-protocol.com/', external: true },
     { id: 'launch', label: 'Create', href: '/launch/' },
+    { id: 'agent-os-wallet', label: 'Wallet', href: '/agent-os-wallet/' },
     { id: 'services', label: 'Services', href: '/services/' },
     { id: 'marketplace', label: 'Marketplace', href: '/marketplace/' },
     { id: 'resources', label: 'Resources', href: '/resources/' },
@@ -302,6 +303,7 @@ ${navLinks}
           <li><a href="/quickstart/">Quickstart</a></li>
           <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
           <li><a href="/launch/">Create</a></li>
+          <li><a href="/agent-os-wallet/">Agent OS Wallet</a></li>
           <li><a href="/services/">Services</a></li>
           <li><a href="/marketplace/">Marketplace</a></li>
           <li><a href="/resources/">Resources</a></li>
@@ -313,7 +315,7 @@ ${navLinks}
         <ul class="p41-menu-list">
           <li><a href="/trust/">Trust &amp; Evidence</a></li>
           <li><a href="/verify/">Offline Verifier</a></li>
-          <li><a href="/wallet/">Agent Wallet</a></li>
+          <li><a href="/wallet/">Wallet Guide</a></li>
           <li><a href="/news/">Release News</a></li>
           <li><a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer">Guest Panel</a></li>
           <li><a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a></li>
@@ -338,7 +340,8 @@ ${opts.bodyHtml}
         <a href="/quickstart/">Quickstart</a>
         <a href="/download/">Download</a>
         <a href="/trust/">Trust</a>
-        <a href="/wallet/">Wallet</a>
+        <a href="/agent-os-wallet/">Agent OS Wallet</a>
+        <a href="/wallet/">Wallet Guide</a>
         <a href="/news/">News</a>
         <a href="/resources/">Resources</a>
         <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Public Lobby</a>

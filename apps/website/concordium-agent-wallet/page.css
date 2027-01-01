@@ -94,3 +94,5 @@ main section[id] { scroll-margin-top: 90px; }
 .caw-payee > span { flex: 1 1 100%; }
 .caw-payee code { flex: 1 1 16rem; overflow-wrap: anywhere; font-size: 1rem; }
 .caw-tester-count { font-size: 1.25rem; font-weight: 600; }
+.aosw-testers > * + * { margin-top: 24px; }
+.aosw-testers .caw-details + .caw-details { margin-top: 0; }
