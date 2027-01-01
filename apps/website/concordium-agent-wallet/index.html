@@ -169,7 +169,7 @@
       <div class="caw-table"><table>
         <thead><tr><th scope="col">Test</th><th scope="col">Result</th></tr></thead>
         <tbody>
-          <tr><td>Wallet code</td><td>414 of 414 automated tests passed.</td></tr>
+          <tr><td>Wallet code</td><td>418 of 418 automated tests passed.</td></tr>
           <tr><td>Simulated payments</td><td>24 of 24 browser checks passed in the offline simulation.</td></tr>
           <tr><td>Live payment code</td><td>49 of 49 browser checks passed against a simulated Concordium node. They cover lost connections, rejected transactions, restarts, changed limits and Mainnet settings.</td></tr>
           <tr><td>Agent ID code</td><td>37 of 37 browser checks passed against a simulated Mainnet. They cover a sponsor that is down or changes the request, a rejected mint, double clicks, a wallet closed halfway and an Agent ID that belongs to someone else.</td></tr>
@@ -216,9 +216,9 @@
         <img src="/concordium-agent-wallet/logo.svg" width="112" height="112" alt="Concordium Agent Wallet logo">
         <div>
           <h2 id="caw-download" class="p38-h2">Concordium Agent Wallet</h2>
-          <p>Test build 2.12.2.8 for Chrome, Chromium, Brave and Edge. ZIP file, 7 MB. It contains the browser extension and an install guide.</p>
+          <p>Test build 2.12.2.9 for Chrome, Chromium, Brave and Edge. ZIP file, 7 MB. It contains the browser extension and an install guide.</p>
           <div class="p41-cta-row">
-            <a class="p41-btn-primary" href="/concordium-agent-wallet/concordium-agent-wallet-2.12.2.8.zip" download>Download for Chrome</a>
+            <a class="p41-btn-primary" href="/concordium-agent-wallet/concordium-agent-wallet-2.12.2.9.zip" download>Download for Chrome</a>
             <a class="p41-btn-secondary" href="https://github.com/ronnikc/concordium-browser-wallet/tree/claude/friendly-wright-vwuldg" target="_blank" rel="noopener noreferrer">View source</a>
           </div>
           <p class="p38-muted">The extension is not in the Chrome Web Store. You load it yourself with Developer mode, as shown below. Its name and icon differ from the released Concordium wallet, so you can tell them apart. It asks for permission to talk to programs on your computer, because your agent may run there.</p>
@@ -228,15 +228,15 @@
         <summary>Verify the download yourself (optional)</summary>
         <div class="caw-code">
             <div class="caw-code-bar"><span>macOS or Linux</span><button type="button" class="caw-copy" data-copy-target="caw-cmd-1" aria-label="Copy: macOS or Linux">Copy</button></div>
-            <pre id="caw-cmd-1" class="p41-pre" tabindex="0"><code>shasum -a 256 concordium-agent-wallet-2.12.2.8.zip</code></pre>
+            <pre id="caw-cmd-1" class="p41-pre" tabindex="0"><code>shasum -a 256 concordium-agent-wallet-2.12.2.9.zip</code></pre>
           </div>
         <div class="caw-code">
             <div class="caw-code-bar"><span>Windows PowerShell</span><button type="button" class="caw-copy" data-copy-target="caw-cmd-2" aria-label="Copy: Windows PowerShell">Copy</button></div>
-            <pre id="caw-cmd-2" class="p41-pre" tabindex="0"><code>Get-FileHash concordium-agent-wallet-2.12.2.8.zip</code></pre>
+            <pre id="caw-cmd-2" class="p41-pre" tabindex="0"><code>Get-FileHash concordium-agent-wallet-2.12.2.9.zip</code></pre>
           </div>
         <div class="caw-code">
             <div class="caw-code-bar"><span>Expected SHA-256</span><button type="button" class="caw-copy" data-copy-target="caw-cmd-3" aria-label="Copy: Expected SHA-256">Copy</button></div>
-            <pre id="caw-cmd-3" class="p41-pre" tabindex="0"><code>3b63e80891084c06f2bfb054ded8aa3237db38522d6da4b0c67ba8a6e4440558</code></pre>
+            <pre id="caw-cmd-3" class="p41-pre" tabindex="0"><code>2360d48cd844ff6649945aafc6b8f23eeee8c59babd652134f58256a2bf7f0c5</code></pre>
           </div>
       </details>
     </section>
@@ -672,6 +672,7 @@ Rules from now on: payments are real. Propose one only for something I asked you
       <details class="caw-details"><summary>A payment stays on “Sent, waiting for finality”</summary><p>Leave the wallet open. It reads the result from the chain. Do not ask the agent to pay again under a new order until the first one shows a final status.</p></details>
       <details class="caw-details"><summary>The agent does not see the wallet tools</summary><p>Quit the agent completely and open it again. If the tools are still missing, paste the instructions again.</p></details>
       <details class="caw-details"><summary>What an error code means</summary><p><code>over_limit</code> is above a limit you set. <code>recipient_blocked</code> is an address you have not allowed. <code>not_paired</code> means you have not approved the connection yet. <code>inactive</code> means you paused the agent. <code>insufficient_funds</code> means the account cannot cover the amount and the fee. <code>unknown_recipient</code> is an account that does not exist on this network. <code>wallet_offline</code> means Chrome with the wallet is closed or has no connection.</p></details>
+      <details class="caw-details"><summary>“Incorrect passcode”, but the passcode is right</summary><p>This happens in 2.12.2.8 and earlier. Close the wallet, open it again, enter your passcode and go straight to the seed phrase. Write the phrase down before you update to the <a href="#download">current version</a>, and do not remove the extension.</p></details>
       <details class="caw-details"><summary>“The Agent Registry was changed”</summary><p>Your wallet is older than the registry, and nothing was sent. <a href="#download">Download the current version</a>, replace the files in the same folder and select the reload arrow in <code>chrome://extensions</code>. Then select step 2 again. Your accounts and the Agent Card stay.</p></details>
       <details class="caw-details"><summary>The Agent ID could not be created</summary><p>Read the message in the wallet. If the card could not be published or the sponsor service does not answer, nothing was sent. Wait a few minutes and select the same step again. If a transaction was sent, the wallet follows it and never sends a second one while the first is open.</p></details>
       <details class="caw-details"><summary>The code for my web agent does not work</summary><p>A code works once and for five minutes. Select Connect in your agent app again to get a new one. After ten wrong codes, wait ten minutes. If the wallet says the relay could not be reached, check <strong>Use another relay</strong>. The address must be <code>https://relay.agent-os-protocol.com</code>.</p></details>
@@ -686,7 +687,13 @@ Rules from now on: payments are real. Propose one only for something I asked you
 
     <section id="changelog" class="caw-gap" aria-labelledby="caw-changelog">
       <h2 id="caw-changelog" class="p38-h2">Changelog</h2>
-      <p>Test build 2.12.2.8 starts from the current Concordium Browser Wallet and combines 25 pull requests that were open in <a href="https://github.com/Concordium/concordium-browser-wallet/pulls" target="_blank" rel="noopener noreferrer">Concordium’s repository</a>. They are merged in this build, not in Concordium’s own release.</p>
+      <p>Test build 2.12.2.9 starts from the current Concordium Browser Wallet and combines 25 pull requests that were open in <a href="https://github.com/Concordium/concordium-browser-wallet/pulls" target="_blank" rel="noopener noreferrer">Concordium’s repository</a>. They are merged in this build, not in Concordium’s own release.</p>
+      <h3 class="p38-h3 caw-chapter">New in 2.12.2.9</h3>
+      <ul class="caw-list">
+        <li>Fixed: the seed phrase page said “Incorrect passcode” for the right passcode after the wallet had been idle for about 30 seconds.</li>
+        <li>After a pause, the wallet asks for your passcode again before it opens a page that needs it, such as sending or changing the passcode.</li>
+        <li>The globe opens your connected sites. It opened the account list.</li>
+      </ul>
       <h3 class="p38-h3 caw-chapter">New in 2.12.2.8</h3>
       <ul class="caw-list">
         <li>Automatic payments can go to any account if you allow it. They still start with named accounts and lower limits.</li>
