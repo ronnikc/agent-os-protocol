@@ -97,6 +97,7 @@ export interface CandidateTurnOutput {
   model: string;
   /** Never exposed before verification. */
   privateDraft: boolean;
+  cacheSlotHandle?: string;
 }
 
 export interface VerifiedTurnOutput {
@@ -185,7 +186,7 @@ export interface TieredTurnResult {
 function canonicalizeValue(val: unknown): unknown {
   if (Array.isArray(val)) return val.map((v) => canonicalizeValue(v));
   if (val && typeof val === 'object') {
-    const out: Record<string, unknown> = {};
+    const out: Record<string, unknown> = Object.create(null);
     for (const key of Object.keys(val as Record<string, unknown>).sort()) {
       out[key] = canonicalizeValue((val as Record<string, unknown>)[key]);
     }
@@ -212,11 +213,15 @@ function validateIsolationTuple(tuple: PrefixKvIsolationTuple): void {
       );
     }
   }
-  if (!Array.isArray(tuple.exactOrderedInput) || tuple.exactOrderedInput.length === 0) {
+  if (!tuple.parameters || typeof tuple.parameters !== 'object' || Array.isArray(tuple.parameters) ||
+      Object.values(tuple.parameters).some(v => v !== null && typeof v !== 'boolean' &&
+        typeof v !== 'string' && !Number.isFinite(v)) ||
+      !Array.isArray(tuple.exactOrderedInput) || tuple.exactOrderedInput.length === 0 ||
+      [...tuple.exactOrderedInput].some(v => typeof v !== 'string')) {
     throw new LocalCompositorError(
       'INVALID_ISOLATION_TUPLE',
       400,
-      'Prefix/KV isolation tuple requires non-empty exactOrderedInput array.',
+      'Prefix/KV isolation tuple requires scalar parameters and non-empty ordered string input.',
     );
   }
 }
@@ -245,10 +250,6 @@ function computePrefixDigest(exactOrderedInput: readonly string[]): string {
   return createHash('sha256').update(JSON.stringify([...exactOrderedInput]), 'utf8').digest('hex');
 }
 
-function computeScopeBucket(tuple: PrefixKvIsolationTuple): string {
-  return JSON.stringify([tuple.tenant, tuple.project, tuple.principal, tuple.policyEpoch, tuple.model, tuple.tokenizer]);
-}
-
 /**
  * Native Prefix/KV-Continuity adapter with strict 8-key isolation and immediate revocation/epoch
  * invalidation (used by KV-capable engines such as `llamacpp`, `vllm`, `sglang`).
@@ -258,7 +259,6 @@ export class InMemoryPrefixKvAdapter implements PrefixKvContinuityAdapter {
   public readonly engineFamily: LocalEngineFamily;
   public readonly status: PrefixKvAdapterStatus = 'supported';
   private readonly entries = new Map<string, PrefixKvCacheEntry>();
-  private readonly knownPrefixByScope = new Map<string, Set<string>>();
   private readonly revokedPrincipals = new Set<string>();
   private readonly activePolicyEpochByProject = new Map<string, string>();
   private readonly maxEntries: number;
@@ -277,11 +277,11 @@ export class InMemoryPrefixKvAdapter implements PrefixKvContinuityAdapter {
   }
 
   private principalKey(tenant: string, principal: string): string {
-    return `${tenant}\u0000${principal}`;
+    return JSON.stringify([tenant, principal]);
   }
 
   private projectKey(tenant: string, project: string): string {
-    return `${tenant}\u0000${project}`;
+    return JSON.stringify([tenant, project]);
   }
 
   public async lookup(tuple: PrefixKvIsolationTuple): Promise<PrefixKvLookupResult> {
@@ -333,9 +333,12 @@ export class InMemoryPrefixKvAdapter implements PrefixKvContinuityAdapter {
       this.entries.delete(isolationKey);
     }
 
-    const scopeBucket = computeScopeBucket(tuple);
-    const seenPrefixes = this.knownPrefixByScope.get(scopeBucket);
-    const reason = seenPrefixes && seenPrefixes.size > 0 ? 'prefix_mismatch' : 'cache_miss';
+    // Derive diagnostics from the bounded live cache. Invalidation also removes prefix history.
+    const digest = computePrefixDigest(tuple.exactOrderedInput);
+    const reason = [...this.entries.values()].some(e =>
+      e.tenant === tuple.tenant && e.project === tuple.project && e.principal === tuple.principal &&
+      e.policyEpoch === tuple.policyEpoch && e.model === tuple.model && e.tokenizer === tuple.tokenizer &&
+      e.prefixDigest !== digest) ? 'prefix_mismatch' : 'cache_miss';
     return {
       hit: false,
       adapterStatus: this.status,
@@ -378,11 +381,6 @@ export class InMemoryPrefixKvAdapter implements PrefixKvContinuityAdapter {
       authorityIncluded: false,
     };
     this.entries.set(isolationKey, entry);
-
-    const scopeBucket = computeScopeBucket(tuple);
-    const set = this.knownPrefixByScope.get(scopeBucket) ?? new Set<string>();
-    set.add(prefixDigest);
-    this.knownPrefixByScope.set(scopeBucket, set);
 
     return { ...entry };
   }
@@ -542,6 +540,11 @@ export function defaultStructuralDraftVerifier(input: {
   requiredSchema?: TieredTurnSpec['requiredSchema'];
 }): TargetVerifierDecision {
   const { draft, requiredSchema } = input;
+  if (typeof draft.text !== 'string' || !Number.isFinite(draft.tokenCount) || draft.tokenCount < 0 ||
+      (draft.toolCalls != null && !Array.isArray(draft.toolCalls)) ||
+      (draft.structuredJson != null && (typeof draft.structuredJson !== 'object' || Array.isArray(draft.structuredJson)))) {
+    return { approved: false, reason: 'INVALID_CANDIDATE' };
+  }
   if (requiredSchema?.requiredKeys && requiredSchema.requiredKeys.length > 0) {
     if (!draft.structuredJson || typeof draft.structuredJson !== 'object') {
       return { approved: false, reason: 'STRUCTURED_JSON_MISSING' };
@@ -555,11 +558,12 @@ export function defaultStructuralDraftVerifier(input: {
   if (draft.toolCalls && draft.toolCalls.length > 0) {
     const allowed = new Set(requiredSchema?.allowedToolNames ?? []);
     for (const call of draft.toolCalls) {
-      if (allowed.size > 0 && !allowed.has(call.name)) {
-        return { approved: false, reason: `DISALLOWED_TOOL_CALL:${call.name}` };
+      if (!call || typeof call.name !== 'string' || !call.name.trim() || !allowed.has(call.name)) {
+        return { approved: false, reason: 'DISALLOWED_TOOL_CALL' };
       }
       try {
-        JSON.parse(call.argumentsJson);
+        const args: unknown = JSON.parse(call.argumentsJson);
+        if (!args || typeof args !== 'object' || Array.isArray(args)) return { approved: false, reason: 'INVALID_TOOL_ARGS' };
       } catch {
         return { approved: false, reason: `MALFORMED_TOOL_ARGS:${call.name}` };
       }
@@ -580,7 +584,7 @@ export interface LocalTieredRouterOptions {
 export class LocalTieredRouter {
   private readonly smallDraftDriver?: TieredModelDriver;
   private readonly largeTargetDriver: TieredModelDriver;
-  private readonly targetVerifier: TargetVerifierFn;
+  private readonly targetVerifier?: TargetVerifierFn;
   private readonly prefixKvAdapter: PrefixKvContinuityAdapter;
   private readonly evidenceClass: 'ci_fixture' | 'native_candidate' | 'owner_hardware';
   private readonly sampleGpuMemoryMb?: () => { peakVramMb: number; sensor: string } | null;
@@ -590,7 +594,7 @@ export class LocalTieredRouter {
   constructor(opts: LocalTieredRouterOptions) {
     this.smallDraftDriver = opts.smallDraftDriver;
     this.largeTargetDriver = opts.largeTargetDriver;
-    this.targetVerifier = opts.targetVerifier ?? defaultStructuralDraftVerifier;
+    this.targetVerifier = opts.targetVerifier;
     this.prefixKvAdapter =
       opts.prefixKvAdapter ?? new ExactPrefixFallbackAdapter(opts.largeTargetDriver.family);
     this.evidenceClass = opts.evidenceClass ?? 'ci_fixture';
@@ -623,7 +627,7 @@ export class LocalTieredRouter {
   }
 
   private sealVerifiedOutput(candidate: CandidateTurnOutput): VerifiedTurnOutput {
-    const structuredJson = candidate.structuredJson ? { ...candidate.structuredJson } : null;
+    const structuredJson = structuredClone(candidate.structuredJson ?? null);
     const toolCalls = (candidate.toolCalls ?? []).map((t) => ({ ...t }));
     const outputDigest = createHash('sha256')
       .update(
@@ -641,7 +645,7 @@ export class LocalTieredRouter {
       text: candidate.text,
       structuredJson,
       toolCalls,
-      tokenCount: Math.max(1, candidate.tokenCount),
+      tokenCount: candidate.tokenCount,
       engineId: candidate.engineId,
       model: candidate.model,
       verifiedByTarget: true,
@@ -654,23 +658,18 @@ export class LocalTieredRouter {
    * rollback safety. Preserves the trusted target path whenever a draft or cache is unusable.
    */
   public async routeTurn(spec: TieredTurnSpec): Promise<TieredTurnResult> {
-    validateIsolationTuple(spec.isolation);
+    const isolation = structuredClone(spec.isolation);
+    const requiredSchema = structuredClone(spec.requiredSchema);
+    const isolationKey = computePrefixKvIsolationKey(isolation);
+    if (isolation.model !== this.largeTargetDriver.model) {
+      throw new LocalCompositorError('INVALID_ISOLATION_TUPLE', 400, 'Cache model must match the target model.');
+    }
     const turnStart = performance.now();
     let peakRss = process.memoryUsage().rss;
-
-    // 1. Lookup Prefix/KV-Continuity adapter safely; cache errors NEVER break trusted target path.
-    let cacheLookup: PrefixKvLookupResult;
-    try {
-      cacheLookup = await this.prefixKvAdapter.lookup(spec.isolation);
-    } catch {
-      cacheLookup = {
-        hit: false,
-        adapterStatus: this.prefixKvAdapter.status,
-        reason: 'adapter_error',
-        isolationKey: computePrefixKvIsolationKey(spec.isolation),
-        slotHandle: null,
-      };
-    }
+    const adapter = this.prefixKvAdapter;
+    let cacheLookup: PrefixKvLookupResult = {
+      hit: false, reason: 'cache_miss', slotHandle: null, adapterStatus: adapter.status, isolationKey,
+    };
 
     const useDraftPath = Boolean(
       this.smallDraftDriver && !spec.forceTargetOnly && spec.complexity !== 'heavy',
@@ -684,69 +683,80 @@ export class LocalTieredRouter {
     let finalVerified: VerifiedTurnOutput | null = null;
     let turnRollbacks = 0;
 
-    // 2. Private small-model draft path (draft text, tool calls & JSON NEVER leave this scope unverified).
+    let pendingDraft: CandidateTurnOutput | undefined;
+    const rollback = (error: boolean) => {
+      draftDiscarded = true;
+      // Never propagate private payloads through error strings, tool names or verifier reasons.
+      rollbackReason = error ? 'DRAFT_ERROR' : 'TARGET_VERIFIER_MISMATCH';
+      turnRollbacks += 1;
+      this.totalRollbacks += 1;
+      path = error ? 'target_fallback_after_draft_error' : 'target_rollback_after_draft_mismatch';
+    };
     if (useDraftPath && this.smallDraftDriver) {
       draftAttempted = true;
       const draftStart = performance.now();
       try {
-        const draftCandidate = await this.smallDraftDriver.generate({
-          tuple: spec.isolation,
-          slotHandle: null,
-          role: 'draft_small',
-        });
+        const draft = structuredClone(await this.smallDraftDriver.generate({
+          tuple: structuredClone(isolation), slotHandle: null, role: 'draft_small',
+        }));
         draftGenerationMs = Number(Math.max(0.01, performance.now() - draftStart).toFixed(3));
         peakRss = Math.max(peakRss, process.memoryUsage().rss);
-
-        // Enforce structural check AND target-verifier confirmation before exposing anything.
-        const structural = defaultStructuralDraftVerifier({
-          draft: draftCandidate,
-          requiredSchema: spec.requiredSchema,
-        });
-        const decision = structural.approved
-          ? await this.targetVerifier({
-              tuple: spec.isolation,
-              draft: draftCandidate,
-              requiredSchema: spec.requiredSchema,
-            })
-          : structural;
-
-        if (decision.approved) {
-          path = 'draft_verified';
-          finalVerified = this.sealVerifiedOutput(draftCandidate);
+        if (draft.privateDraft !== true || draft.model !== this.smallDraftDriver.model ||
+            draft.engineId !== this.smallDraftDriver.engineId ||
+            !defaultStructuralDraftVerifier({ draft, requiredSchema }).approved) {
+          rollback(false);
+        } else if (this.targetVerifier) {
+          const decision = await this.targetVerifier(structuredClone({ tuple: isolation, draft, requiredSchema }));
+          if (decision.approved === true) {
+            finalVerified = this.sealVerifiedOutput(draft);
+            path = 'draft_verified';
+          } else rollback(false);
         } else {
-          draftDiscarded = true;
-          rollbackReason = decision.reason || 'TARGET_VERIFIER_MISMATCH';
-          turnRollbacks += 1;
-          this.totalRollbacks += 1;
-          path = 'target_rollback_after_draft_mismatch';
+          // A schema match alone is never a target confirmation.
+          pendingDraft = draft;
         }
-      } catch (draftErr) {
-        draftGenerationMs = Number(Math.max(0.01, performance.now() - draftStart).toFixed(3));
-        draftDiscarded = true;
-        rollbackReason = draftErr instanceof Error ? `DRAFT_ERROR:${draftErr.message}` : 'DRAFT_ERROR';
-        turnRollbacks += 1;
-        this.totalRollbacks += 1;
-        path = 'target_fallback_after_draft_error';
+      } catch {
+        draftGenerationMs ??= Number(Math.max(0.01, performance.now() - draftStart).toFixed(3));
+        rollback(true);
       }
     }
 
-    // 3. Trusted large target path (direct OR rollback after mismatch/error).
     if (!finalVerified) {
-      const targetOutput = await this.largeTargetDriver.generate({
-        tuple: spec.isolation,
-        slotHandle: cacheLookup.hit ? cacheLookup.slotHandle : null,
-        role: 'target_large',
-      });
+      // Lookup only at the point of use, after any revocation during draft generation.
+      try {
+        const lookup = await adapter.lookup(structuredClone(isolation));
+        if (lookup.isolationKey !== isolationKey || (lookup.hit && (!lookup.slotHandle ||
+            lookup.reason !== 'cache_hit' || lookup.adapterStatus !== 'supported' ||
+            adapter.status !== 'supported' || adapter.engineFamily !== this.largeTargetDriver.family))) {
+          throw new Error('Unusable cache entry');
+        }
+        cacheLookup = { ...lookup, slotHandle: lookup.hit ? lookup.slotHandle : null };
+      } catch {
+        cacheLookup.reason = 'adapter_error';
+      }
+      const target = structuredClone(await this.largeTargetDriver.generate({
+        tuple: structuredClone(isolation), slotHandle: cacheLookup.slotHandle, role: 'target_large',
+      }));
       peakRss = Math.max(peakRss, process.memoryUsage().rss);
-      finalVerified = this.sealVerifiedOutput(targetOutput);
-
-      // Populate isolated 8-key cache on cache miss (only if adapter supports storage; non-fatal on error).
-      if (!cacheLookup.hit && this.prefixKvAdapter.status === 'supported') {
-        try {
-          const freshSlot = `kv-slot-${randomBytes(6).toString('hex')}`;
-          await this.prefixKvAdapter.store(spec.isolation, freshSlot);
-        } catch {
-          // Cache store failure never breaks trusted target output.
+      if (target.privateDraft !== false || target.model !== this.largeTargetDriver.model ||
+          target.engineId !== this.largeTargetDriver.engineId ||
+          !defaultStructuralDraftVerifier({ draft: target, requiredSchema }).approved) {
+        throw new LocalCompositorError('INVALID_TARGET_OUTPUT', 422, 'Target output failed validation.');
+      }
+      if (pendingDraft) {
+        const payload = (c: CandidateTurnOutput) => JSON.stringify([
+          c.text, canonicalizeValue(c.structuredJson ?? null), canonicalizeValue(c.toolCalls ?? []),
+        ]);
+        if (payload(pendingDraft) === payload(target)) path = 'draft_verified';
+        else rollback(false);
+      }
+      finalVerified = this.sealVerifiedOutput(target);
+      if (!cacheLookup.hit && cacheLookup.reason !== 'adapter_error' && adapter.status === 'supported' &&
+          adapter.engineFamily === this.largeTargetDriver.family) {
+        // An actual backend provides its own handle. Synthetic slots are fixture-only.
+        const slot = target.cacheSlotHandle ?? (this.evidenceClass === 'ci_fixture' ? `kv-slot-${randomBytes(6).toString('hex')}` : null);
+        if (slot) {
+          try { await adapter.store(structuredClone(isolation), slot); } catch { /* cache optional */ }
         }
       }
     }
@@ -776,11 +786,12 @@ export class LocalTieredRouter {
       noUniversalChipClaim: true,
     };
     this.measuredTuples.push(measuredTuple);
+    if (this.measuredTuples.length > 256) this.measuredTuples.shift();
 
     // 4. Fire downstream effect strictly AFTER verification (0 effects during draft).
     let downstreamEffectsAfterVerify = 0;
     if (spec.onDownstreamEffect) {
-      spec.onDownstreamEffect(finalVerified);
+      spec.onDownstreamEffect(structuredClone(finalVerified));
       downstreamEffectsAfterVerify = 1;
     }
 

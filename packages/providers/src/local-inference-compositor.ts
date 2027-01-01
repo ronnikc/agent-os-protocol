@@ -36,6 +36,7 @@ import {
 } from 'node:fs';
 import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
+import { isDeepStrictEqual } from 'node:util';
 import { isIP } from 'node:net';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
@@ -153,6 +154,8 @@ export class LocalCompositorError extends Error {
 }
 
 export interface LocalCompositorOptions {
+  /** Explicitly selected by the operator. Only bounded, non-streaming chat is eligible. */
+  tieredPair?: { draftEngineId: string; draftModel: string; targetEngineId: string; targetModel: string };
   bindHost?: string;
   bindPort?: number;
   lanOptIn?: boolean;
@@ -173,6 +176,14 @@ export interface LocalCompositorOptions {
   resolveHostIps?: (hostname: string) => Promise<string[]>;
 }
 
+interface LocalTurnMetrics {
+  route: 'direct' | 'verified' | 'rollback' | 'draft_unavailable';
+  draftGenerationMs: number | null;
+  firstVerifiedTokenMs: number;
+  tokensPerSec: number | null;
+  sampledRssBytes: number;
+}
+
 export interface LocalCompositorTelemetrySnapshot {
   schemaVersion: typeof LOCAL_COMPOSITOR_SCHEMA_VERSION;
   observedAt: string;
@@ -182,6 +193,7 @@ export interface LocalCompositorTelemetrySnapshot {
   lanExposureEnabled: boolean;
   noUniversalChipClaim: true;
   sharedMemoryCountedOnce: true;
+  measuredTuples: never[];
   counters: {
     requestsTotal: number;
     requestsSucceeded: number;
@@ -202,6 +214,9 @@ export interface LocalCompositorTelemetrySnapshot {
     models: string[];
     capabilities: EngineCapabilityMatrix;
     prefixKvAdapterStatus: PrefixKvAdapterStatus;
+    requestsServed: number;
+    failures: number;
+    lastTurn: LocalTurnMetrics | null;
     lastLatencyMs: number | null;
     lastError: string | null;
   }>;
@@ -299,9 +314,9 @@ export const DEFAULT_ENGINE_CAPABILITIES: Record<LocalEngineFamily, EngineCapabi
 export const DEFAULT_PREFIX_KV_STATUS: Record<LocalEngineFamily, PrefixKvAdapterStatus> = {
   ollama: 'exact_prefix_fallback',
   lmstudio: 'exact_prefix_fallback',
-  llamacpp: 'supported',
-  vllm: 'supported',
-  sglang: 'supported',
+  llamacpp: 'exact_prefix_fallback',
+  vllm: 'exact_prefix_fallback',
+  sglang: 'exact_prefix_fallback',
   mlx: 'unsupported',
   unsloth: 'exact_prefix_fallback',
 };
@@ -428,7 +443,7 @@ export async function validateLocalEngineDestinationUrl(
     throw new LocalCompositorError(
       'ENGINE_DESTINATION_FORBIDDEN',
       403,
-      `Invalid local engine URL: ${rawUrl}`,
+      'Invalid local engine URL.',
     );
   }
 
@@ -480,7 +495,38 @@ export async function validateLocalEngineDestinationUrl(
     );
   }
 
+  // Connect to the validated numeric address, avoiding a second lookup.
+  parsed.hostname = ips.includes('127.0.0.1') ? '127.0.0.1' : '[::1]';
   return parsed;
+}
+
+function endpointPath(path: string): string {
+  if (!/^\/([A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+$/.test(path)) {
+    throw new LocalCompositorError('ENGINE_DESTINATION_FORBIDDEN', 403, 'Invalid engine endpoint path.');
+  }
+  return path;
+}
+
+async function readEngineBody(resp: Response, limit = 16 * 1024 * 1024): Promise<string> {
+  const reader = resp.body?.getReader();
+  if (!reader) throw new Error('Missing upstream body');
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel();
+        throw new Error('Upstream body limit exceeded');
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 function assertPathOutsideDirs(targetPath: string, forbiddenDirs: string[], code: string): string {
@@ -488,7 +534,7 @@ function assertPathOutsideDirs(targetPath: string, forbiddenDirs: string[], code
   for (const dir of forbiddenDirs) {
     const absForbidden = resolve(dir);
     const rel = relative(absForbidden, abs);
-    if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) {
+    if (rel === '' || (!/^\.\.(?:[\\/]|$)/.test(rel) && !isAbsolute(rel))) {
       throw new LocalCompositorError(
         code,
         403,
@@ -500,8 +546,8 @@ function assertPathOutsideDirs(targetPath: string, forbiddenDirs: string[], code
 }
 
 function assertNoSymlinkOrHardlink(filePath: string, code: string): void {
-  if (!existsSync(filePath)) return;
-  const lst = lstatSync(filePath);
+  const lst = lstatSync(filePath, { throwIfNoEntry: false });
+  if (!lst) return;
   if (lst.isSymbolicLink()) {
     throw new LocalCompositorError(code, 403, 'Symbolic links are forbidden for compositor storage/TLS paths.');
   }
@@ -516,7 +562,12 @@ export function validatePrivateCompositorPath(
   options: { requireExistingFile?: boolean } = {},
 ): string {
   const abs = assertPathOutsideDirs(targetPath, forbiddenCheckoutDirs, 'COMPOSITOR_STORAGE_UNSAFE_PATH');
-  assertNoSymlinkOrHardlink(abs, 'COMPOSITOR_STORAGE_UNSAFE_PATH');
+  for (let part = abs; part !== dirname(part); part = dirname(part)) {
+    assertNoSymlinkOrHardlink(part, 'COMPOSITOR_STORAGE_UNSAFE_PATH');
+    if (existsSync(join(part, '.git'))) {
+      throw new LocalCompositorError('COMPOSITOR_STORAGE_UNSAFE_PATH', 403, 'Storage inside a checkout is forbidden.');
+    }
+  }
   const parent = dirname(abs);
   if (existsSync(parent)) {
     const parentReal = realpathSync(parent);
@@ -539,6 +590,13 @@ function normalizeCapabilities(
   overrides?: Partial<EngineCapabilityMatrix>,
 ): EngineCapabilityMatrix {
   const base = DEFAULT_ENGINE_CAPABILITIES[family];
+  for (const [field, value] of Object.entries(overrides ?? {})) {
+    if (!Object.hasOwn(base, field) || (field === 'unsupportedFields'
+      ? !Array.isArray(value) || !value.every(item => typeof item === 'string')
+      : typeof value !== 'boolean')) {
+      throw new LocalCompositorError('INVALID_ENGINE_CONFIG', 400, 'Invalid engine capabilities.');
+    }
+  }
   const mergedUnsupported = overrides?.unsupportedFields
     ? [...new Set(overrides.unsupportedFields.map((f) => String(f).trim()).filter(Boolean))]
     : [...base.unsupportedFields];
@@ -652,6 +710,7 @@ export function parseEnrolledEnginesEnv(raw: string | undefined): LocalEngineDes
 }
 
 export class LocalInferenceCompositor {
+  private readonly tieredPair?: LocalCompositorOptions['tieredPair'];
   private readonly bindHost: string;
   private bindPort: number;
   private readonly lanOptIn: boolean;
@@ -665,6 +724,8 @@ export class LocalInferenceCompositor {
   private readonly stateDir?: string;
   private readonly forbiddenCheckoutDirs: string[];
   private readonly discoveryAllowlist: LocalEngineDescriptor[];
+  private readonly lastTurns = new WeakMap<LocalEngineRecord, LocalTurnMetrics>();
+  private readonly enrolledModels = new Map<string, string[]>();
   private readonly engines = new Map<string, LocalEngineRecord>();
   private readonly clients = new Map<string, StoredClientVerifier>();
   private readonly rateBuckets = new Map<string, number[]>();
@@ -685,7 +746,18 @@ export class LocalInferenceCompositor {
   };
 
   constructor(options: LocalCompositorOptions = {}) {
+    if (options.tieredPair) {
+      const { draftEngineId, draftModel, targetEngineId, targetModel } = options.tieredPair;
+      if (![draftEngineId, targetEngineId].every(id => typeof id === 'string' && ENGINE_ID_RE.test(id)) ||
+          ![draftModel, targetModel].every(model => typeof model === 'string' && model.trim()) ||
+          (draftEngineId === targetEngineId && draftModel === targetModel)) {
+        throw new LocalCompositorError('INVALID_TIERED_PAIR', 400, 'Select distinct draft and target model endpoints.');
+      }
+      this.tieredPair = { draftEngineId, draftModel, targetEngineId, targetModel };
+    }
     this.bindHost = (options.bindHost ?? '127.0.0.1').trim() || '127.0.0.1';
+    if (this.bindHost.toLowerCase() === 'localhost') this.bindHost = '127.0.0.1';
+    if (this.bindHost === '[::1]') this.bindHost = '::1';
     this.bindPort = options.bindPort ?? 11435;
     this.lanOptIn = Boolean(options.lanOptIn);
     this.tlsCertPath = options.tlsCertPath?.trim() || undefined;
@@ -767,7 +839,7 @@ export class LocalInferenceCompositor {
       );
     }
 
-    const hasLanClient = [...this.clients.values()].some((c) => !c.revoked && c.lanAllowed);
+    const hasLanClient = [...this.clients.values()].some((c) => !c.revoked && c.lanAllowed && !c.localOnly);
     if (!hasLanClient) {
       throw new LocalCompositorError(
         'LAN_CONFIG_INCOMPLETE',
@@ -782,6 +854,9 @@ export class LocalInferenceCompositor {
     const keyAbs = validatePrivateCompositorPath(this.tlsKeyPath, this.forbiddenCheckoutDirs, {
       requireExistingFile: true,
     });
+    if (process.platform !== 'win32' && (statSync(keyAbs).mode & 0o077) !== 0) {
+      throw new LocalCompositorError('LAN_CONFIG_INCOMPLETE', 403, 'TLS key must be private to its owner.');
+    }
     const tlsCertPem = readFileSync(certAbs);
     const tlsKeyPem = readFileSync(keyAbs);
     if (!tlsCertPem.includes('BEGIN CERTIFICATE') || !tlsKeyPem.includes('PRIVATE KEY')) {
@@ -822,6 +897,9 @@ export class LocalInferenceCompositor {
       );
     }
     const scopes = new Set<LocalClientScope>(config.scopes);
+    if ([...scopes].some(s => !['local:models', 'local:infer', 'local:telemetry', 'local:admin'].includes(s))) {
+      throw new LocalCompositorError('INVALID_CLIENT_CONFIG', 400, 'Unknown client scope.');
+    }
     if (scopes.size === 0) {
       throw new LocalCompositorError('INVALID_CLIENT_CONFIG', 400, 'Client must have at least one scope.');
     }
@@ -868,7 +946,7 @@ export class LocalInferenceCompositor {
       throw new LocalCompositorError(
         'ENGINE_DESTINATION_FORBIDDEN',
         403,
-        `Invalid local engine URL '${descriptor.baseUrl}'.`,
+        'Invalid local engine URL.',
       );
     }
     if (
@@ -880,20 +958,27 @@ export class LocalInferenceCompositor {
       throw new LocalCompositorError(
         'ENGINE_DESTINATION_FORBIDDEN',
         403,
-        `Engine '${id}' destination '${descriptor.baseUrl}' is not an allowed loopback endpoint.`,
+        `Engine '${id}' requires a loopback endpoint.`,
       );
     }
-    const existing = this.engines.get(id);
-    const baseClean = `${parsed.protocol}//${parsed.host}`;
+    if (descriptor.prefixKvAdapterStatus && !['supported', 'exact_prefix_fallback', 'unsupported'].includes(descriptor.prefixKvAdapterStatus)) {
+      throw new LocalCompositorError('INVALID_ENGINE_CONFIG', 400, 'Invalid Prefix/KV mode.');
+    }
+    const baseClean = parsed.origin;
+    const prior = this.engines.get(id);
+    if (!prior && new Set([...this.discoveryAllowlist.map(e => e.id), ...this.engines.keys(), id]).size > 32) {
+      throw new LocalCompositorError('INVALID_ENGINE_CONFIG', 400, 'Discovery is limited to 32 endpoints.');
+    }
+    const existing = prior?.baseUrl === baseClean && prior.family === descriptor.family ? prior : undefined;
     return {
       id,
       family: descriptor.family,
       baseUrl: baseClean,
-      probePath: descriptor.probePath ?? (descriptor.family === 'ollama' ? '/api/tags' : '/v1/models'),
-      chatPath: descriptor.chatPath ?? '/v1/chat/completions',
-      responsesPath: descriptor.responsesPath ?? '/v1/responses',
+      probePath: endpointPath(descriptor.probePath ?? (descriptor.family === 'ollama' ? '/api/tags' : '/v1/models')),
+      chatPath: endpointPath(descriptor.chatPath ?? '/v1/chat/completions'),
+      responsesPath: endpointPath(descriptor.responsesPath ?? '/v1/responses'),
       authorizationState,
-      health: existing?.health ?? (descriptor.models?.length ? 'healthy' : 'unprobed'),
+      health: existing?.health === 'healthy' ? 'healthy' : 'unprobed',
       models: descriptor.models ? [...new Set(descriptor.models)] : [...(existing?.models ?? [])],
       capabilities: normalizeCapabilities(descriptor.family, descriptor.capabilities),
       prefixKvAdapterStatus: descriptor.prefixKvAdapterStatus ?? DEFAULT_PREFIX_KV_STATUS[descriptor.family],
@@ -907,6 +992,7 @@ export class LocalInferenceCompositor {
 
   private enrollEngineSync(descriptor: LocalEngineDescriptor): LocalEngineRecord {
     const record = this.buildValidatedEngineRecord(descriptor, 'enrolled_authorized');
+    this.enrolledModels.set(record.id, [...(descriptor.models ?? [])]);
     this.engines.set(record.id, record);
     return record;
   }
@@ -915,6 +1001,7 @@ export class LocalInferenceCompositor {
     // Validate actual resolved destination before mutating engine registry.
     await validateLocalEngineDestinationUrl(descriptor.baseUrl, this.resolveHostIps);
     const record = this.buildValidatedEngineRecord(descriptor, 'enrolled_authorized');
+    this.enrolledModels.set(record.id, [...(descriptor.models ?? [])]);
     this.engines.set(record.id, record);
     this.persistTelemetrySnapshotSafe();
     return { ...record, models: [...record.models], capabilities: { ...record.capabilities, unsupportedFields: [...record.capabilities.unsupportedFields] } };
@@ -957,27 +1044,30 @@ export class LocalInferenceCompositor {
   public async discoverAllowlistedEngines(
     customAllowlist?: readonly LocalEngineDescriptor[],
   ): Promise<LocalEngineRecord[]> {
-    const allowlist = customAllowlist ?? this.discoveryAllowlist;
+    const allowlist = new Map((customAllowlist ?? this.discoveryAllowlist).map(d => [d.id, d]));
+    if (!customAllowlist) {
+      for (const engine of this.engines.values()) {
+        if (engine.authorizationState === 'enrolled_authorized') allowlist.set(engine.id, engine);
+      }
+    }
+    if (allowlist.size > 32) throw new LocalCompositorError('INVALID_ENGINE_CONFIG', 400, 'Discovery is limited to 32 endpoints.');
     const results: LocalEngineRecord[] = [];
-    for (const candidate of allowlist) {
-      const existing = this.engines.get(candidate.id);
-      const authState: EngineAuthorizationState =
-        existing?.authorizationState === 'enrolled_authorized' ||
-        existing?.authorizationState === 'draining' ||
-        existing?.authorizationState === 'revoked'
-          ? existing.authorizationState
-          : 'discovered_untrusted';
-
-      const record = this.buildValidatedEngineRecord(candidate, authState);
+    for (const candidate of allowlist.values()) {
+      const existing = this.engines.get(candidate.id.trim());
+      if (existing?.authorizationState === 'draining' || existing?.authorizationState === 'revoked') continue;
+      // An enrollment owns the address, paths and capabilities. Probes update observations only.
+      const record = existing?.authorizationState === 'enrolled_authorized'
+        ? structuredClone(existing)
+        : this.buildValidatedEngineRecord(candidate, 'discovered_untrusted');
       const probeUrl = `${record.baseUrl}${record.probePath}`;
       const t0 = this.nowMs();
       try {
-        await validateLocalEngineDestinationUrl(probeUrl, this.resolveHostIps);
+        const destination = await validateLocalEngineDestinationUrl(probeUrl, this.resolveHostIps);
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), this.probeTimeoutMs);
         try {
           // Strict read-only probe: zero prompts, zero Authorization/Cookie headers, no redirects.
-          const resp = await fetch(probeUrl, {
+          const resp = await fetch(destination, {
             method: 'GET',
             headers: { Accept: 'application/json' },
             redirect: 'manual',
@@ -991,10 +1081,11 @@ export class LocalInferenceCompositor {
             record.lastCheckedAt = new Date(this.nowMs()).toISOString();
             record.lastError = `UPSTREAM_REDIRECT_FORBIDDEN (HTTP ${resp.status})`;
           } else if (resp.ok) {
-            const parsed = await resp.json().catch(() => null);
+            const parsed: unknown = JSON.parse(await readEngineBody(resp, 1024 * 1024));
             const models = parseModelsFromProbeBody(record.family, parsed);
-            record.health = record.authorizationState === 'draining' ? 'draining' : 'healthy';
-            record.models = models.length > 0 ? models : record.models;
+            const pinned = this.enrolledModels.get(record.id);
+            record.models = pinned?.length ? models.filter(m => pinned.includes(m)) : models;
+            record.health = record.models.length ? 'healthy' : 'degraded';
             record.lastLatencyMs = latencyMs;
             record.lastCheckedAt = new Date(this.nowMs()).toISOString();
             record.lastError = null;
@@ -1015,7 +1106,14 @@ export class LocalInferenceCompositor {
         record.lastError = err instanceof Error ? err.message : String(err);
       }
 
-      this.engines.set(record.id, record);
+      // A concurrent operator decision takes precedence over any in-flight probe.
+      if (this.engines.get(record.id) !== existing || (existing && existing.authorizationState !== record.authorizationState)) continue;
+      if (existing) {
+        Object.assign(existing, {
+          health: record.health, models: record.models, lastLatencyMs: record.lastLatencyMs,
+          lastCheckedAt: record.lastCheckedAt, lastError: record.lastError,
+        });
+      } else this.engines.set(record.id, record);
       results.push({
         ...record,
         models: [...record.models],
@@ -1039,6 +1137,9 @@ export class LocalInferenceCompositor {
       models: e.models,
       capabilities: e.capabilities,
       prefixKvAdapterStatus: e.prefixKvAdapterStatus,
+      requestsServed: e.requestsServed,
+      failures: e.failures,
+      lastTurn: structuredClone(this.lastTurns.get(this.engines.get(e.id)!) ?? null),
       lastLatencyMs: e.lastLatencyMs,
       lastError: e.lastError,
     }));
@@ -1061,6 +1162,7 @@ export class LocalInferenceCompositor {
       lanExposureEnabled: this.isLanExposureEnabled(),
       noUniversalChipClaim: true,
       sharedMemoryCountedOnce: true,
+      measuredTuples: [],
       counters: { ...this.counters },
       engines,
       unsupportedAdapters,
@@ -1088,6 +1190,9 @@ export class LocalInferenceCompositor {
     const rawHost = String(req.headers.host ?? '').trim().toLowerCase();
     if (!rawHost) {
       throw new LocalCompositorError('HOST_HEADER_FORBIDDEN', 403, 'Missing Host header.');
+    }
+    if (!/^(?:\[[a-f0-9:]+\]|[a-z0-9.-]+)(?::\d{1,5})?$/.test(rawHost)) {
+      throw new LocalCompositorError('HOST_HEADER_FORBIDDEN', 403, 'Invalid Host header.');
     }
     const hostWithoutPort = rawHost.startsWith('[')
       ? rawHost.slice(0, rawHost.indexOf(']') + 1)
@@ -1121,7 +1226,7 @@ export class LocalInferenceCompositor {
           const parsedOrigin = new URL(origin);
           allowed =
             (parsedOrigin.protocol === 'http:' || parsedOrigin.protocol === 'https:') &&
-            isLoopbackHostLiteral(parsedOrigin.hostname);
+            isLoopbackHostLiteral(parsedOrigin.hostname) && parsedOrigin.origin === origin;
         } catch {
           allowed = false;
         }
@@ -1167,7 +1272,7 @@ export class LocalInferenceCompositor {
       this.counters.rejectedAuthOrScope += 1;
       throw new LocalCompositorError('LOCAL_CLIENT_AUTH_INVALID', 401, 'Invalid or revoked client token.');
     }
-    if (this.isLanExposureEnabled() && !matched.lanAllowed) {
+    if (this.isLanExposureEnabled() && (!matched.lanAllowed || matched.localOnly)) {
       this.counters.rejectedAuthOrScope += 1;
       throw new LocalCompositorError(
         'CLIENT_LAN_ACCESS_FORBIDDEN',
@@ -1251,6 +1356,12 @@ export class LocalInferenceCompositor {
     body: Record<string, unknown>,
   ): { ok: true } | { ok: false; reason: string; field: string } {
     const caps = engine.capabilities;
+    if (body.model !== undefined && !caps.modelIdentity) {
+      return { ok: false, field: 'model', reason: 'Model selection is unsupported.' };
+    }
+    if (body.stream_options && (body.stream_options as Record<string, unknown>).include_usage && !caps.usageReporting) {
+      return { ok: false, field: 'stream_options', reason: 'Streaming usage is unsupported.' };
+    }
     if (body.stream === true && !caps.streaming) {
       return { ok: false, field: 'stream', reason: `Engine '${engine.id}' does not support streaming.` };
     }
@@ -1286,7 +1397,8 @@ export class LocalInferenceCompositor {
         (e.health === 'healthy' || e.health === 'unprobed'),
     );
     if (requestedEngineId) {
-      return authorized.filter((e) => e.id === requestedEngineId);
+      return authorized.filter(e => e.id === requestedEngineId &&
+        (!requestedModel || !e.models.length || e.models.includes(requestedModel)));
     }
     if (!requestedModel) return authorized;
     const exactModelMatches = authorized.filter((e) => e.models.includes(requestedModel));
@@ -1310,7 +1422,7 @@ export class LocalInferenceCompositor {
     )
       .trim()
       .toLowerCase();
-    if (requestedTier === 'metered' || requestedTier === 'cloud') {
+    if (requestedTier !== 'local' || (body.provider_tier !== undefined && body.provider_tier !== 'local')) {
       this.counters.rejectedAuthOrScope += 1;
       throw new LocalCompositorError(
         'LOCAL_METERED_SCOPE_SEPARATION',
@@ -1324,7 +1436,7 @@ export class LocalInferenceCompositor {
     )
       .trim()
       .toLowerCase();
-    const isLocalOnly = projectPolicyHeader === 'local_only' || client.localOnly;
+    const isLocalOnly = projectPolicyHeader === 'local_only' || body.project_policy === 'local_only' || client.localOnly;
     if (isLocalOnly && this.isLanExposureEnabled()) {
       this.counters.rejectedAuthOrScope += 1;
       throw new LocalCompositorError(
@@ -1340,7 +1452,11 @@ export class LocalInferenceCompositor {
         ? req.headers['x-agent-os-engine-id'].trim()
         : undefined;
 
-    const candidates = this.selectCandidateEngines(requestedModel, requestedEngineId);
+    if (!requestedModel || body.model !== requestedModel || (body.stream !== undefined && typeof body.stream !== 'boolean')) {
+      throw new LocalCompositorError('INVALID_REQUEST', 400, 'A model name and optional boolean stream flag are required.');
+    }
+    const pair = this.tieredPair?.targetModel === requestedModel && !requestedEngineId ? this.tieredPair : undefined;
+    const candidates = this.selectCandidateEngines(requestedModel, requestedEngineId ?? pair?.targetEngineId);
     if (candidates.length === 0) {
       if (isLocalOnly) this.counters.rejectedLocalOnlyOutages += 1;
       throw new LocalCompositorError(
@@ -1388,7 +1504,12 @@ export class LocalInferenceCompositor {
       const upstreamUrl = `${engine.baseUrl}${upstreamPath}`;
 
       // Validate actual destination on EVERY connection (SSRF / DNS-rebinding defense).
-      await validateLocalEngineDestinationUrl(upstreamUrl, this.resolveHostIps);
+      const destination = await validateLocalEngineDestinationUrl(upstreamUrl, this.resolveHostIps);
+      if (res.destroyed) return;
+      if (client.revoked || this.clients.get(client.clientId) !== client) {
+        throw new LocalCompositorError('LOCAL_CLIENT_AUTH_INVALID', 401, 'Client no longer enrolled.');
+      }
+      if (this.engines.get(engine.id) !== engine || engine.authorizationState !== 'enrolled_authorized') continue;
 
       const upstreamAbort = new AbortController();
       let clientCancelled = false;
@@ -1399,7 +1520,7 @@ export class LocalInferenceCompositor {
           upstreamAbort.abort();
         }
       };
-      req.once('close', onClientClose);
+      res.once('close', onClientClose);
       const timeoutHandle = setTimeout(() => {
         timedOut = true;
         upstreamAbort.abort();
@@ -1408,8 +1529,41 @@ export class LocalInferenceCompositor {
       let streamStarted = false;
       const t0 = this.nowMs();
       try {
+        // A bounded private draft is optional. Streaming, tools, Responses and large turns go straight to target.
+        let draftGenerationMs: number | null = null;
+        let draftMessage: unknown;
+        if (pair && endpointKind === 'chat' && !wantsStream && !body.tools && !body.tool_choice &&
+            !body.functions && !body.function_call && serializedBody.length <= 4096) {
+          const draft = this.selectCandidateEngines(pair.draftModel, pair.draftEngineId)[0];
+          if (draft && this.checkCapabilitySupport(draft, body).ok) {
+            const started = performance.now();
+            try {
+              const url = await validateLocalEngineDestinationUrl(draft.baseUrl + draft.chatPath, this.resolveHostIps);
+              if (draft.authorizationState === 'enrolled_authorized' && this.engines.get(draft.id) === draft &&
+                  !client.revoked && this.clients.get(client.clientId) === client) {
+                const response = await fetch(url, {
+                  method: 'POST', redirect: 'error',
+                  headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                  body: JSON.stringify({ ...forwardBody, model: pair.draftModel }),
+                  signal: AbortSignal.any([upstreamAbort.signal, AbortSignal.timeout(Math.floor(this.requestTimeoutMs / 3))]),
+                });
+                if (response.ok) {
+                  const data = JSON.parse(await readEngineBody(response, 1024 * 1024));
+                  if (data.model === pair.draftModel && data.choices?.length === 1) {
+                    draftMessage = data.choices[0].message;
+                  }
+                } else await response.body?.cancel();
+              }
+            } catch { /* A draft is never required for the trusted target. */ }
+            draftGenerationMs = performance.now() - started;
+          }
+        }
+        if (engine.authorizationState !== 'enrolled_authorized' || this.engines.get(engine.id) !== engine ||
+            client.revoked || this.clients.get(client.clientId) !== client) {
+          throw new LocalCompositorError('LOCAL_ENGINE_UNAVAILABLE', 503, 'Local enrollment changed before dispatch.');
+        }
         // NEVER forward front-door Authorization / Cookie / local token headers to upstream engines.
-        const upstreamResp = await fetch(upstreamUrl, {
+        const upstreamResp = await fetch(destination, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1442,13 +1596,23 @@ export class LocalInferenceCompositor {
             503,
             `Upstream engine '${engine.id}' returned HTTP ${upstreamResp.status}.`,
           );
-          if (i + 1 < capable.length) {
+          // Only explicit overload refusal on a pure chat turn permits transparent failover.
+          if (upstreamResp.status === 503 && endpointKind === 'chat' &&
+              !body.tools && !body.tool_choice && !body.functions && i + 1 < capable.length) {
             this.counters.failoversBeforeStream += 1;
             continue;
           }
           throw lastPreStreamError;
         }
 
+        if (!upstreamResp.ok) {
+          const errorBody = await readEngineBody(upstreamResp, 1024 * 1024);
+          engine.failures += 1;
+          engine.lastError = `HTTP ${upstreamResp.status}`;
+          res.writeHead(upstreamResp.status, { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' });
+          res.end(errorBody);
+          return;
+        }
         if (wantsStream) {
           res.statusCode = upstreamResp.status;
           res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -1464,25 +1628,33 @@ export class LocalInferenceCompositor {
           }
           const decoder = new TextDecoder();
           let sawDone = false;
-          let receivedBytes = 0;
+          let pending = '';
+          const inspectLines = (chunk: string) => {
+            const lines = (pending + chunk).split(/\r?\n/);
+            pending = lines.pop() ?? '';
+            if (pending.length > 1024 * 1024) throw new Error('Oversized SSE line');
+            for (const line of lines) {
+              if (!line.startsWith('data:')) continue;
+              const data = line.slice(5).trim();
+              if (data === '[DONE]') sawDone = true;
+              else if (endpointKind === 'responses') {
+                try {
+                  if (JSON.parse(data)?.type === 'response.completed') sawDone = true;
+                } catch { /* Non-terminal SSE data. */ }
+              }
+            }
+          };
           try {
             while (true) {
               const { value, done } = await reader.read();
               if (done) break;
               if (value && value.byteLength > 0) {
-                receivedBytes += value.byteLength;
-                const textChunk = decoder.decode(value, { stream: true });
-                if (textChunk.includes('[DONE]')) sawDone = true;
+                inspectLines(decoder.decode(value, { stream: true }));
                 res.write(value);
               }
             }
-            const trailing = decoder.decode();
-            if (trailing) {
-              if (trailing.includes('[DONE]')) sawDone = true;
-              res.write(trailing);
-            }
-            // Detect unexpected mid-stream EOF (backend dropped stream without SSE [DONE] terminator).
-            if (!sawDone && receivedBytes > 0 && !clientCancelled && !timedOut) {
+            inspectLines(decoder.decode() + '\n');
+            if (!sawDone && !clientCancelled && !timedOut) {
               engine.health = 'degraded';
               engine.failures += 1;
               engine.lastError = 'UPSTREAM_STREAM_INTERRUPTED';
@@ -1527,6 +1699,7 @@ export class LocalInferenceCompositor {
           }
 
           engine.lastLatencyMs = Math.max(0, this.nowMs() - t0);
+          if (engine.health === 'unprobed') engine.health = 'healthy';
           engine.requestsServed += 1;
           engine.lastError = null;
           this.counters.requestsSucceeded += 1;
@@ -1535,8 +1708,25 @@ export class LocalInferenceCompositor {
         }
 
         // Non-streaming JSON response
-        const respText = await upstreamResp.text();
-        engine.lastLatencyMs = Math.max(0, this.nowMs() - t0);
+        const respText = await readEngineBody(upstreamResp);
+        const completion = JSON.parse(respText);
+        if (!completion || typeof completion !== 'object' || completion.error ||
+            (completion.model && completion.model !== requestedModel)) {
+          throw new Error('Invalid completion or model mismatch');
+        }
+        // Always release the authoritative target envelope, including its identity, tool calls and accounting.
+        const route = draftGenerationMs === null ? 'direct' : !draftMessage ? 'draft_unavailable'
+          : completion.choices?.length === 1 && isDeepStrictEqual(draftMessage, completion.choices[0].message)
+            ? 'verified' : 'rollback';
+        const elapsed = Math.max(0, this.nowMs() - t0);
+        const tokens = completion.usage?.completion_tokens ?? completion.usage?.output_tokens;
+        this.lastTurns.set(engine, {
+          route, draftGenerationMs, firstVerifiedTokenMs: elapsed, sampledRssBytes: process.memoryUsage().rss,
+          tokensPerSec: elapsed && Number.isSafeInteger(tokens) && tokens >= 0 ? tokens * 1000 / elapsed : null,
+        });
+        res.setHeader('X-Agent-OS-Local-Route', route);
+        if (engine.health === 'unprobed') engine.health = 'healthy';
+        engine.lastLatencyMs = elapsed;
         engine.requestsServed += 1;
         engine.lastError = null;
         this.counters.requestsSucceeded += 1;
@@ -1580,22 +1770,25 @@ export class LocalInferenceCompositor {
           if (!res.writableEnded) res.end();
           return;
         }
-        // Connection refused / engine crashed BEFORE sending any bytes: safe to drain & fail over.
+        // A reset can occur after the engine processed the request, even before response headers.
+        const refused = (err as { cause?: { code?: string } })?.cause?.code === 'ECONNREFUSED';
         engine.health = 'offline';
         engine.failures += 1;
         engine.lastError = err instanceof Error ? err.message : String(err);
         lastPreStreamError = new LocalCompositorError(
           'LOCAL_ENGINE_UNAVAILABLE',
           503,
-          `Upstream engine '${engine.id}' unreachable: ${engine.lastError}`,
+          `Upstream engine '${engine.id}' unavailable.`,
+          { retryPerformed: false, engineId: engine.id },
         );
-        if (i + 1 < capable.length) {
+        if (refused && i + 1 < capable.length) {
           this.counters.failoversBeforeStream += 1;
           continue;
         }
+        throw lastPreStreamError;
       } finally {
         clearTimeout(timeoutHandle);
-        req.off('close', onClientClose);
+        res.off('close', onClientClose);
       }
     }
 
@@ -1664,6 +1857,21 @@ export class LocalInferenceCompositor {
           }
         }
         this.sendJson(res, 200, { object: 'list', data });
+        return;
+      }
+
+      if (method === 'POST' && pathname.startsWith('/admin/') && this.isLoopbackOnly()) {
+        const client = this.authenticateClient(req, 'local:admin');
+        this.enforceRateLimit(client);
+        const body = await this.readBoundedJsonBody(req);
+        if (pathname === '/admin/discover') await this.discoverAllowlistedEngines();
+        else if (pathname === '/admin/enroll') {
+          const [engine] = parseEnrolledEnginesEnv(JSON.stringify([body]));
+          await this.enrollEngine(engine!);
+        } else if (pathname !== '/admin/drain' || !this.drainEngine(String(body.engineId))) {
+          throw new LocalCompositorError('ENGINE_NOT_FOUND', 404, 'Unknown engine or operation.');
+        }
+        this.sendJson(res, 200, { ok: true, telemetry: this.getTelemetrySnapshot() });
         return;
       }
 

@@ -13,6 +13,7 @@
     "lanExposureEnabled",
     "noUniversalChipClaim",
     "sharedMemoryCountedOnce",
+    "counters",
     "engines",
     "measuredTuples",
     "unsupportedAdapters",
@@ -46,6 +47,12 @@
     },
     "sharedMemoryCountedOnce": {
       "const": true
+    },
+    "counters": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 0 },
+      "required": ["requestsTotal", "requestsSucceeded", "failoversBeforeStream", "midStreamInterruptionsNoRetry",
+        "cancelledRequests", "timeoutsNoRetry", "rejectedUnsupportedCapabilities", "rejectedAuthOrScope", "rejectedLocalOnlyOutages"]
     },
     "engines": {
       "type": "array",
@@ -110,6 +117,20 @@
             "type": "string",
             "enum": ["supported", "exact_prefix_fallback", "unsupported"]
           },
+          "requestsServed": { "type": "integer", "minimum": 0 },
+          "failures": { "type": "integer", "minimum": 0 },
+          "lastTurn": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["route", "draftGenerationMs", "firstVerifiedTokenMs", "tokensPerSec", "sampledRssBytes"],
+            "properties": {
+              "route": { "enum": ["direct", "verified", "rollback", "draft_unavailable"] },
+              "draftGenerationMs": { "type": ["number", "null"] },
+              "firstVerifiedTokenMs": { "type": "number", "minimum": 0 },
+              "tokensPerSec": { "type": ["number", "null"] },
+              "sampledRssBytes": { "type": "integer", "minimum": 0 }
+            }
+          },
           "lastLatencyMs": { "type": ["number", "null"] },
           "lastError": { "type": ["string", "null"] }
         }
@@ -155,6 +176,7 @@
           },
           "peakVramMb": { "type": ["number", "null"] },
           "rollbackCount": { "type": "integer", "minimum": 0 },
+          "sharedMemoryCountedOnce": { "const": true },
           "noUniversalChipClaim": { "const": true }
         }
       }

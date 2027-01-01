@@ -27,6 +27,7 @@ import {
   LocalInferenceCompositor,
   LocalTieredRouter,
   parseEnrolledEnginesEnv,
+  type LocalCompositorTelemetrySnapshot,
   type LocalEngineDescriptor,
   type MeasuredLocalTuple,
 } from '@agent-os/providers';
@@ -121,12 +122,41 @@ export class DesktopPhase60CompositorRuntime {
     });
   }
 
-  public getStatusPayload() {
-    const telemetry = this.compositor.getTelemetrySnapshot();
+  public async gatewayStatus(action?: 'discover' | 'enroll' | 'drain', body: object = {}) {
+    const local = this.compositor.getTelemetrySnapshot();
+    const token = process.env.AGENT_OS_SERVE_LOCAL_TOKEN?.trim() || undefined;
+    const admin = process.env.AGENT_OS_SERVE_LOCAL_ADMIN_TOKEN?.trim();
+    if (!token && !admin) return this.getStatusPayload();
+    if (action && !admin) throw new LocalCompositorError('ADMIN_REQUIRED', 403, 'Configure a separate local admin token for gateway controls.');
+    try {
+      const route = action ? `/admin/${action}` : '/telemetry';
+      const response = await fetch(`http://127.0.0.1:${local.bindPort}${route}`, {
+        method: action ? 'POST' : 'GET', redirect: 'error',
+        headers: { Authorization: `Bearer ${action ? admin : token ?? admin}`, 'Content-Type': 'application/json' },
+        ...(action ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(action === 'discover' ? 20_000 : 1200),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new LocalCompositorError('GATEWAY_REFUSED', response.status, 'Local gateway refused the request.');
+      }
+      const { telemetry } = await response.json() as { telemetry: LocalCompositorTelemetrySnapshot };
+      if (telemetry.schemaVersion !== local.schemaVersion || telemetry.bindPort !== local.bindPort ||
+          telemetry.bindHost !== '127.0.0.1' || !telemetry.loopbackOnly) throw new Error();
+      return this.getStatusPayload(telemetry);
+    } catch (err) {
+      if (err instanceof LocalCompositorError) throw err;
+      throw new LocalCompositorError('GATEWAY_UNAVAILABLE', 503, 'Local gateway unavailable.');
+    }
+  }
+
+  public getStatusPayload(connected?: LocalCompositorTelemetrySnapshot) {
+    const telemetry = connected ?? this.compositor.getTelemetrySnapshot();
     const supportedEngines = DEFAULT_LOCAL_ENGINE_ALLOWLIST.map((entry) => {
-      const live = telemetry.engines.find((e) => e.id === entry.id || e.family === entry.family);
+      const live = telemetry.engines.find(e => e.family === entry.family && e.authorizationState === 'enrolled_authorized')
+        ?? telemetry.engines.find(e => e.family === entry.family);
       return {
-        id: live?.id ?? entry.id,
+        id: live?.id ?? (telemetry.engines.some(e => e.id === entry.id) ? `supported:${entry.family}` : entry.id),
         family: entry.family,
         baseUrl: live?.baseUrl ?? entry.baseUrl,
         authorizationState: live?.authorizationState ?? 'discovered_untrusted',
@@ -134,6 +164,7 @@ export class DesktopPhase60CompositorRuntime {
         models: live?.models ?? [],
         capabilities: live?.capabilities ?? null,
         prefixKvAdapterStatus: live?.prefixKvAdapterStatus ?? (entry.family === 'mlx' ? 'unsupported' : 'exact_prefix_fallback'),
+        lastTurn: live?.lastTurn ?? null,
         lastLatencyMs: live?.lastLatencyMs ?? null,
         lastError: live?.lastError ?? null,
       };
@@ -151,6 +182,7 @@ export class DesktopPhase60CompositorRuntime {
           models: live.models,
           capabilities: live.capabilities,
           prefixKvAdapterStatus: live.prefixKvAdapterStatus,
+          lastTurn: live.lastTurn,
           lastLatencyMs: live.lastLatencyMs,
           lastError: live.lastError,
         });
@@ -169,6 +201,7 @@ export class DesktopPhase60CompositorRuntime {
 
     return {
       ok: true,
+      gatewayConnected: Boolean(connected),
       schemaVersion: telemetry.schemaVersion,
       observedAt: telemetry.observedAt,
       bindHost: telemetry.bindHost,
@@ -193,7 +226,7 @@ export class DesktopPhase60CompositorRuntime {
    * exercise in-process (zero cloud calls, $0 spend) and records genuine host metrics.
    */
   public async runHostTieredBenchmark(): Promise<DesktopPhase60BenchmarkSummary> {
-    const adapter = new InMemoryPrefixKvAdapter({ engineFamily: 'llamacpp' });
+    const adapter = new InMemoryPrefixKvAdapter({ engineFamily: 'ollama' });
     const router = new LocalTieredRouter({
       evidenceClass: 'ci_fixture',
       prefixKvAdapter: adapter,
@@ -265,6 +298,7 @@ export class DesktopPhase60CompositorRuntime {
 
     const tuples = router.getMeasuredTuples();
     this.measuredTuples.push(...tuples);
+    this.measuredTuples.splice(0, Math.max(0, this.measuredTuples.length - 12));
     const summary: DesktopPhase60BenchmarkSummary = {
       ranAt: new Date(this.nowMs()).toISOString(),
       evidenceClass: 'ci_fixture',
@@ -322,14 +356,15 @@ export async function handleDesktopPhase60CompositorRoutes(
   try {
     const runtime = typeof source === 'function' ? source() : source;
 
+    const configured = Boolean(process.env.AGENT_OS_SERVE_LOCAL_TOKEN || process.env.AGENT_OS_SERVE_LOCAL_ADMIN_TOKEN);
     if (path === '/api/workbench/phase60/status' && method === 'GET') {
-      sendJson(res, runtime.getStatusPayload(), 200, req);
+      sendJson(res, await runtime.gatewayStatus(), 200, req);
       return true;
     }
 
     if (path === '/api/workbench/phase60/discover' && method === 'POST') {
-      await runtime.compositor.discoverAllowlistedEngines();
-      const payload = runtime.getStatusPayload();
+      if (!configured) await runtime.compositor.discoverAllowlistedEngines();
+      const payload = configured ? await runtime.gatewayStatus('discover') : runtime.getStatusPayload();
       deps.onEvent?.('phase60:discover', { observedAt: payload.observedAt });
       sendJson(res, payload, 200, req);
       return true;
@@ -344,6 +379,11 @@ export async function handleDesktopPhase60CompositorRoutes(
         ...(typeof body.probePath === 'string' ? { probePath: body.probePath } : {}),
         ...(Array.isArray(body.models) ? { models: body.models.map((m) => String(m)).filter(Boolean) } : {}),
       };
+      if (configured) {
+        const status = await runtime.gatewayStatus('enroll', descriptor);
+        sendJson(res, { ok: true, engine: status.supportedEngines.find(e => e.id === descriptor.id), status }, 200, req);
+        return true;
+      }
       const enrolled = await runtime.compositor.enrollEngine(descriptor);
       deps.onEvent?.('phase60:engine-enrolled', { id: enrolled.id, family: enrolled.family });
       sendJson(res, { ok: true, engine: enrolled, status: runtime.getStatusPayload() }, 200, req);
@@ -353,6 +393,11 @@ export async function handleDesktopPhase60CompositorRoutes(
     if (path === '/api/workbench/phase60/engines/drain' && method === 'POST') {
       const body = (await parseBody(req)) as Record<string, unknown>;
       const engineId = String(body.engineId ?? '').trim();
+      if (configured) {
+        const status = await runtime.gatewayStatus('drain', { engineId });
+        sendJson(res, { ok: true, engineId, status }, 200, req);
+        return true;
+      }
       const drained = runtime.compositor.drainEngine(engineId);
       if (!drained) {
         sendJson(res, { ok: false, code: 'ENGINE_NOT_FOUND', error: `Engine '${engineId}' not found.` }, 404, req);
@@ -366,7 +411,7 @@ export async function handleDesktopPhase60CompositorRoutes(
     if (path === '/api/workbench/phase60/benchmark-tiered' && method === 'POST') {
       const benchmark = await runtime.runHostTieredBenchmark();
       deps.onEvent?.('phase60:benchmark-tiered', { ranAt: benchmark.ranAt });
-      sendJson(res, { ok: true, benchmark, status: runtime.getStatusPayload() }, 200, req);
+      sendJson(res, { ok: true, benchmark, status: await runtime.gatewayStatus() }, 200, req);
       return true;
     }
 

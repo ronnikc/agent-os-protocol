@@ -75,6 +75,68 @@ async function main(): Promise<void> {
     exactOrderedInput: ['system:strict-review', 'user:Check auth boundary in PR 942'],
   };
 
+  await runCase('Review: schema-valid private content still requires exact trusted confirmation', async () => {
+    const driver = (model: string, text: string, privateDraft: boolean) => ({
+      engineId: model, family: 'ollama' as const, model,
+      generate: async () => ({
+        engineId: model, model, privateDraft, text, tokenCount: 4,
+        structuredJson: { value: text }, toolCalls: [{ name: 'read', argumentsJson: JSON.stringify({ id: text }) }],
+      }),
+    });
+    const effects: string[] = [];
+    const drivers = {
+      smallDraftDriver: driver('small', 'PRIVATE', true),
+      largeTargetDriver: driver(baseTuple.model, 'trusted', false),
+    };
+    const spec = {
+      isolation: baseTuple, complexity: 'standard' as const,
+      requiredSchema: { requiredKeys: ['value'], allowedToolNames: ['read'] },
+      onDownstreamEffect: (verified: { text: string }) => effects.push(verified.text),
+    };
+    const result = await new LocalTieredRouter(drivers).routeTurn(spec);
+    assert.deepEqual(effects, ['trusted']);
+    assert.equal(result.path, 'target_rollback_after_draft_mismatch');
+    assert.ok(!JSON.stringify(result).includes('PRIVATE'));
+    for (const targetVerifier of [
+      () => ({ approved: false, reason: 'PRIVATE' }),
+      () => { throw new Error('PRIVATE'); },
+    ]) {
+      const res = await new LocalTieredRouter({ ...drivers, targetVerifier }).routeTurn(spec);
+      assert.ok(!JSON.stringify(res).includes('PRIVATE'));
+    }
+    await assert.rejects(new LocalTieredRouter(drivers).routeTurn({
+      ...spec, requiredSchema: { allowedToolNames: [] },
+    }), { code: 'INVALID_TARGET_OUTPUT' });
+    assert.equal(effects.length, 3);
+  });
+
+  await runCase('Review: cache slots rechecked after draft generation and invalidation', async () => {
+    const adapter = new InMemoryPrefixKvAdapter({ engineFamily: 'ollama' });
+    await adapter.store(baseTuple, 'obsolete');
+    let observed: string | null = 'unset';
+    const router = new LocalTieredRouter({
+      prefixKvAdapter: adapter,
+      smallDraftDriver: {
+        engineId: 'draft', family: 'ollama', model: 'draft',
+        generate: async () => {
+          adapter.revokePrincipal(baseTuple.tenant, baseTuple.principal);
+          throw new Error('private draft failed');
+        },
+      },
+      largeTargetDriver: {
+        engineId: 'target', family: 'ollama', model: baseTuple.model,
+        generate: async ({ slotHandle }) => {
+          observed = slotHandle;
+          return { engineId: 'target', model: baseTuple.model, privateDraft: false, text: 'ok', tokenCount: 1 };
+        },
+      },
+    });
+    const res = await router.routeTurn({ isolation: baseTuple, complexity: 'standard' });
+    assert.equal(observed, null);
+    assert.equal(res.cacheLookup.slotHandle, null);
+    assert.equal(adapter.size(), 0);
+  });
+
   await runCase('1. Private-until-verified draft rollback blocks unverified text, tools & JSON before any downstream effect', async () => {
     const downstreamLog: Array<{ text: string; engineId: string; tools: string[] }> = [];
     const adapter = new InMemoryPrefixKvAdapter({ engineFamily: 'llamacpp' });
@@ -243,7 +305,7 @@ async function main(): Promise<void> {
       },
     });
 
-    const res = await router.routeTurn({ isolation: baseTuple, complexity: 'standard' });
+    const res = await router.routeTurn({ isolation: { ...baseTuple, model: 'large' }, complexity: 'standard' });
     assert.equal(res.path, 'target_fallback_after_draft_error');
     assert.equal(res.cacheLookup.reason, 'adapter_error');
     assert.equal(res.output.text, 'Recovered via trusted target');

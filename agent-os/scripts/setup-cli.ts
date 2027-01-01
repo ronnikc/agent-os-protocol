@@ -184,7 +184,18 @@ async function runDoctor(args: string[]): Promise<void> {
   const compositorPort = Number(process.env.AGENT_OS_SERVE_LOCAL_PORT ?? 11435) || 11435;
   const compositorHealth = skipLocalProbe
     ? { reachable: false, skipped: true }
-    : await probeReadOnlyEndpoint(`http://127.0.0.1:${compositorPort}/health`, 600);
+    : await (async () => {
+        try {
+          const response = await fetch(`http://127.0.0.1:${compositorPort}/health`, {
+            method: 'GET', signal: AbortSignal.timeout(600), redirect: 'error',
+          });
+          const data = await response.json() as { schemaVersion?: string; status?: string; loopbackOnly?: boolean };
+          return { reachable: response.ok && data.schemaVersion === 'local-compositor/v1' &&
+            data.status === 'ready' && data.loopbackOnly === true, status: response.status };
+        } catch {
+          return { reachable: false };
+        }
+      })();
   const localCompositor = {
     cliCommand: 'agent-os serve-local',
     defaultBind: `127.0.0.1:${compositorPort}`,

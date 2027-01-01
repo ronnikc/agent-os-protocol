@@ -30,9 +30,9 @@ import {
 const BASELINE_SUPPORTED_ENGINES: readonly WorkbenchPhase60EngineView[] = [
   { id: 'ollama', family: 'ollama', baseUrl: 'http://127.0.0.1:11434', authorizationState: 'discovered_untrusted', health: 'unprobed', models: [], prefixKvAdapterStatus: 'exact_prefix_fallback', lastLatencyMs: null, lastError: null },
   { id: 'lmstudio', family: 'lmstudio', baseUrl: 'http://127.0.0.1:1234', authorizationState: 'discovered_untrusted', health: 'unprobed', models: [], prefixKvAdapterStatus: 'exact_prefix_fallback', lastLatencyMs: null, lastError: null },
-  { id: 'llamacpp', family: 'llamacpp', baseUrl: 'http://127.0.0.1:8080', authorizationState: 'discovered_untrusted', health: 'unprobed', models: [], prefixKvAdapterStatus: 'supported', lastLatencyMs: null, lastError: null },
-  { id: 'vllm', family: 'vllm', baseUrl: 'http://127.0.0.1:8000', authorizationState: 'discovered_untrusted', health: 'unprobed', models: [], prefixKvAdapterStatus: 'supported', lastLatencyMs: null, lastError: null },
-  { id: 'sglang', family: 'sglang', baseUrl: 'http://127.0.0.1:30000', authorizationState: 'discovered_untrusted', health: 'unprobed', models: [], prefixKvAdapterStatus: 'supported', lastLatencyMs: null, lastError: null },
+  { id: 'llamacpp', family: 'llamacpp', baseUrl: 'http://127.0.0.1:8080', authorizationState: 'discovered_untrusted', health: 'unprobed', models: [], prefixKvAdapterStatus: 'exact_prefix_fallback', lastLatencyMs: null, lastError: null },
+  { id: 'vllm', family: 'vllm', baseUrl: 'http://127.0.0.1:8000', authorizationState: 'discovered_untrusted', health: 'unprobed', models: [], prefixKvAdapterStatus: 'exact_prefix_fallback', lastLatencyMs: null, lastError: null },
+  { id: 'sglang', family: 'sglang', baseUrl: 'http://127.0.0.1:30000', authorizationState: 'discovered_untrusted', health: 'unprobed', models: [], prefixKvAdapterStatus: 'exact_prefix_fallback', lastLatencyMs: null, lastError: null },
   { id: 'mlx', family: 'mlx', baseUrl: 'http://127.0.0.1:8081', authorizationState: 'discovered_untrusted', health: 'unprobed', models: [], prefixKvAdapterStatus: 'unsupported', lastLatencyMs: null, lastError: null },
   { id: 'unsloth', family: 'unsloth', baseUrl: 'http://127.0.0.1:8888', authorizationState: 'discovered_untrusted', health: 'unprobed', models: [], prefixKvAdapterStatus: 'exact_prefix_fallback', lastLatencyMs: null, lastError: null },
 ];
@@ -85,7 +85,7 @@ export function LocalCompositorPanel({ disableLiveFetch = false }: LocalComposit
       const res = await fetchWorkbenchPhase60Status();
       setLiveStatus(res);
       setStatusMessage(
-        `Loaded live Local Compositor telemetry (${res.supportedEngines.length} allowlisted engines, ${res.measuredTuples.length} measured tuples).`,
+        `${res.gatewayConnected ? 'Connected to serve-local' : 'Gateway disconnected. Desktop configuration only'} (${res.supportedEngines.length} allowlisted engines, ${res.measuredTuples.length} measured tuples).`,
       );
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -118,7 +118,7 @@ export function LocalCompositorPanel({ disableLiveFetch = false }: LocalComposit
       const res = await runWorkbenchPhase60TieredBenchmark();
       setLiveStatus(res.status);
       setStatusMessage(
-        `Host tiered benchmark verified (draft rollback=${res.benchmark.draftRollbackVerified}, cross-tenant isolation=${res.benchmark.crossTenantIsolationVerified}, prefix mismatch=${res.benchmark.prefixMismatchVerified}).`,
+        `Simulated model responses on this host (draft rollback=${res.benchmark.draftRollbackVerified}, cross-tenant isolation=${res.benchmark.crossTenantIsolationVerified}, prefix mismatch=${res.benchmark.prefixMismatchVerified}).`,
       );
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -186,7 +186,7 @@ export function LocalCompositorPanel({ disableLiveFetch = false }: LocalComposit
           onClick={() => void handleBenchmark()}
         >
           <Play size={13} aria-hidden="true" />
-          <span>Run Host Tiered Rollback Check</span>
+          <span>Run simulated rollback check</span>
         </button>
       </div>
 
@@ -233,6 +233,11 @@ export function LocalCompositorPanel({ disableLiveFetch = false }: LocalComposit
                 <td>{eng.health}</td>
                 <td>{eng.prefixKvAdapterStatus}</td>
                 <td className="p60-mono">
+                  {eng.lastTurn && <>
+                    <div>Last non-streaming turn · {eng.lastTurn.route}</div>
+                    <div>Verified {eng.lastTurn.firstVerifiedTokenMs} ms · Draft {eng.lastTurn.draftGenerationMs?.toFixed(1) ?? 'n/a'} ms</div>
+                    <div>{eng.lastTurn.tokensPerSec?.toFixed(1) ?? 'Unavailable'} tok/s · Gateway RSS {(eng.lastTurn.sampledRssBytes / 1048576).toFixed(1)} MiB</div>
+                  </>}
                   {eng.lastLatencyMs !== null ? `${eng.lastLatencyMs} ms` : 'unavailable'}
                 </td>
               </tr>
@@ -251,7 +256,7 @@ export function LocalCompositorPanel({ disableLiveFetch = false }: LocalComposit
       >
         <table className="p60-table p60-table--tuples">
           <caption id={tuplesCaptionId}>
-            Actual Measured Host Tuples (firstVerifiedTokenMs recorded separately from draftGenerationMs)
+            Simulation timings on this host · Fixture tokens only (firstVerifiedTokenMs recorded separately from draftGenerationMs)
           </caption>
           <thead>
             <tr>
@@ -292,7 +297,7 @@ export function LocalCompositorPanel({ disableLiveFetch = false }: LocalComposit
               <tr>
                 <th scope="row">No host tuple recorded yet</th>
                 <td colSpan={6}>
-                  Click <strong>Run Host Tiered Rollback Check</strong> to measure draft generation, first verified token latency, rollback safety, and cross-tenant KV isolation on this host.
+                  Click <strong>Run simulated rollback check</strong> to measure draft generation, first verified token latency, rollback safety, and cross-tenant KV isolation on this host.
                 </td>
               </tr>
             )}

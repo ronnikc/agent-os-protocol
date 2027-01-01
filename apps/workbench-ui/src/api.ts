@@ -3067,6 +3067,13 @@ export async function runWorkbenchPhase59Comparison(): Promise<{ ok: true; repor
 // ── Phase 60 (`v8.5.0`, `V9-18`, `V9-19`) — Unified Local Inference Compositor ──
 
 export interface WorkbenchPhase60EngineView {
+  lastTurn?: {
+    route: 'direct' | 'verified' | 'rollback' | 'draft_unavailable';
+    firstVerifiedTokenMs: number;
+    draftGenerationMs: number | null;
+    sampledRssBytes: number;
+    tokensPerSec: number | null;
+  } | null;
   id: string;
   family: 'ollama' | 'lmstudio' | 'llamacpp' | 'vllm' | 'sglang' | 'mlx' | 'unsloth';
   baseUrl: string;
@@ -3108,6 +3115,7 @@ export interface WorkbenchPhase60BenchmarkSummaryView {
 }
 
 export interface WorkbenchPhase60StatusView {
+  gatewayConnected: boolean;
   ok: true;
   schemaVersion: string;
   observedAt: string;
@@ -3144,6 +3152,14 @@ export interface WorkbenchPhase60StatusView {
     reason: string;
   }>;
   lastBenchmark: WorkbenchPhase60BenchmarkSummaryView | null;
+}
+
+export function compositorLabel(status: WorkbenchPhase60StatusView): string {
+  if (!status.gatewayConnected) return 'Gateway disconnected';
+  const enrolled = status.supportedEngines.filter(e => e.authorizationState === 'enrolled_authorized');
+  const healthy = enrolled.filter(e => e.health === 'healthy');
+  const engines = enrolled.map(e => `${e.id} ${e.health}`).join(', ');
+  return `${status.bindHost}:${status.bindPort} · ${healthy.length}/${enrolled.length} healthy${engines ? ' · ' + engines : ''}`;
 }
 
 export async function fetchWorkbenchPhase60Status(): Promise<WorkbenchPhase60StatusView> {

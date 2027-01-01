@@ -28,6 +28,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
 import WebSocket from 'ws';
+import { LocalInferenceCompositor } from '@agent-os/providers';
 import { OperatorAuthority } from './panel-routes/operator-auth.js';
 import {
   DesktopPhase60CompositorRuntime,
@@ -324,6 +325,24 @@ async function main(): Promise<void> {
 
   const tmpDir = mkdtempSync(join(tmpdir(), 'aos-phase60-cdp-'));
   const chromeProfileDir = join(tmpDir, 'chrome-profile');
+  const fixtureEngine = createServer((_req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ models: [{ name: 'demo' }] }));
+  });
+  await new Promise<void>(done => fixtureEngine.listen(0, '127.0.0.1', done));
+  const engineAddr = fixtureEngine.address();
+  assert.ok(engineAddr && typeof engineAddr !== 'string');
+  const gatewayToken = 'phase60-local-browser-fixture-token';
+  const gateway = new LocalInferenceCompositor({
+    bindPort: 0,
+    discoveryAllowlist: [],
+    clients: [{ clientId: 'cdp', token: gatewayToken, scopes: ['local:telemetry'] }],
+    enrolledEngines: [{ id: 'fixture', family: 'ollama', baseUrl: `http://127.0.0.1:${engineAddr.port}`, models: ['demo'] }],
+  });
+  await gateway.discoverAllowlistedEngines();
+  const bound = await gateway.start();
+  process.env.AGENT_OS_SERVE_LOCAL_PORT = String(bound.port);
+  process.env.AGENT_OS_SERVE_LOCAL_TOKEN = gatewayToken;
   const runtime = new DesktopPhase60CompositorRuntime({
     userDataDir: join(tmpDir, 'userdata'),
     repoRoot: REPO_ROOT,
@@ -587,6 +606,7 @@ async function main(): Promise<void> {
             };
           })()`);
           assert.ok(afterBench.tupleRows >= 1, 'Expected at least 1 measured host tuple row');
+          assert.ok(afterBench.bannerText.includes('Simulated model responses'));
           assert.ok(afterBench.bannerText.includes('draft rollback=true'));
           assert.ok(afterBench.bannerText.includes('cross-tenant isolation=true'));
           assert.ok(afterBench.tableText.includes('VRAM: unavailable'));
@@ -614,7 +634,7 @@ async function main(): Promise<void> {
           mobile: vp.width < 500,
         });
         await client.send('Page.navigate', { url: `${origin}/workbench/?view=flow` });
-        await waitForSelector(client, '[data-testid="pf-local-compositor-chip"]');
+        await waitForSelector(client, '[data-testid="pf-local-compositor-chip"][data-loaded="true"]');
 
         const flowCheck = await client.evalJson<{
           chipText: string;
@@ -629,8 +649,8 @@ async function main(): Promise<void> {
           };
         })()`);
 
-        assert.ok(flowCheck.chipText.includes('127.0.0.1:11435'), `${vp.label}: footer chip text missing bind`);
-        assert.ok(flowCheck.chipText.includes('7 engines'), `${vp.label}: footer chip text missing engine count`);
+        assert.ok(flowCheck.chipText.includes(`127.0.0.1:${bound.port}`), `${vp.label}: footer chip text missing bind`);
+        assert.ok(flowCheck.chipText.includes('1/1 healthy'), `${vp.label}: footer chip text missing engine count`);
         assert.equal(flowCheck.chipInlineStyles, 0, `${vp.label}: footer chip must have zero inline styles`);
         assert.equal(flowCheck.overflowPx, 0, `${vp.label}: horizontal overflow ${flowCheck.overflowPx}px`);
         assert.deepEqual(client.cspViolations, [], `${vp.label}: unexpected CSP violations`);
@@ -638,6 +658,8 @@ async function main(): Promise<void> {
       }
     });
   } finally {
+    await gateway.stop();
+    fixtureEngine.close();
     cdp?.close();
     if (chromeProc) killProcTree(chromeProc);
     await new Promise<void>((r) => {

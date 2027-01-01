@@ -77,7 +77,7 @@ async function main(): Promise<void> {
   const bindPort = parseIntOpt(argValue(args, '--port') ?? process.env.AGENT_OS_SERVE_LOCAL_PORT, 11435);
   const lanOptIn =
     args.includes('--lan-opt-in') ||
-    ['1', 'true', 'yes'].includes(String(process.env.AGENT_OS_SERVE_LOCAL_LAN_OPT_IN ?? '').toLowerCase());
+    process.env.AGENT_OS_SERVE_LOCAL_LAN_OPT_IN === '1';
   const tlsCertPath = argValue(args, '--tls-cert') ?? process.env.AGENT_OS_SERVE_LOCAL_TLS_CERT;
   const tlsKeyPath = argValue(args, '--tls-key') ?? process.env.AGENT_OS_SERVE_LOCAL_TLS_KEY;
   const stateDir = argValue(args, '--state-dir') ?? process.env.AGENT_OS_SERVE_LOCAL_STATE_DIR;
@@ -104,6 +104,29 @@ async function main(): Promise<void> {
   const tokenWasEphemeral = !configuredToken || !configuredToken.trim();
   const effectiveToken = tokenWasEphemeral ? generateEphemeralCompositorToken() : configuredToken.trim();
 
+  if (lanOptIn && tokenWasEphemeral) {
+    throw new LocalCompositorError('LAN_CONFIG_INCOMPLETE', 403, 'LAN requires a provisioned scoped credential.');
+  }
+  if (!tokenWasEphemeral && effectiveToken.length < 24) {
+    throw new LocalCompositorError('INVALID_CLIENT_CONFIG', 400, 'Provision at least 24 characters.');
+  }
+  if (!probeOnly && tokenWasEphemeral && (!process.stdout.isTTY || asJson)) {
+    throw new LocalCompositorError('INVALID_CLIENT_CONFIG', 400, 'Set AGENT_OS_SERVE_LOCAL_TOKEN for noninteractive or JSON mode.');
+  }
+  const pairJson = process.env.AGENT_OS_SERVE_LOCAL_TIERED_PAIR;
+  let tieredPair;
+  if (pairJson) {
+    try {
+      tieredPair = JSON.parse(pairJson);
+      if (!tieredPair || typeof tieredPair !== 'object') throw new Error();
+    } catch {
+      throw new LocalCompositorError('INVALID_TIERED_PAIR', 400, 'Expected a tiered model pair object.');
+    }
+  }
+  const adminToken = process.env.AGENT_OS_SERVE_LOCAL_ADMIN_TOKEN?.trim();
+  if (adminToken && (adminToken.length < 24 || adminToken === effectiveToken || lanOptIn)) {
+    throw new LocalCompositorError('INVALID_CLIENT_CONFIG', 400, 'Use a separate loopback admin credential of at least 24 characters.');
+  }
   const repoRoot = resolve(import.meta.dirname, '..', '..');
   const compositor = new LocalInferenceCompositor({
     bindHost,
@@ -117,11 +140,13 @@ async function main(): Promise<void> {
     defaultRateLimitPerMin,
     forbiddenCheckoutDirs: [repoRoot, process.cwd()],
     enrolledEngines,
+    tieredPair,
     clients: [
+      ...(adminToken ? [{ clientId: 'desktop-admin', token: adminToken, scopes: ['local:admin' as const] }] : []),
       {
         clientId: 'cli-operator',
         token: effectiveToken,
-        scopes: ['local:models', 'local:infer', 'local:telemetry', 'local:admin'],
+        scopes: ['local:models', 'local:infer', 'local:telemetry'],
         lanAllowed: lanOptIn,
         localOnly: !lanOptIn,
       },
@@ -140,8 +165,6 @@ async function main(): Promise<void> {
   const snapshot = compositor.getTelemetrySnapshot();
 
   if (asJson) {
-    // Emit startup metadata on stdout; include token ONLY when ephemeral or explicitly requested
-    // so local CLI harness callers can authenticate without logging secrets to disk.
     console.log(
       JSON.stringify({
         ok: true,
@@ -155,7 +178,6 @@ async function main(): Promise<void> {
         enrolledCount: snapshot.engines.filter((e) => e.authorizationState === 'enrolled_authorized').length,
         discoveredCount: snapshot.engines.filter((e) => e.health === 'healthy').length,
         tokenSource: tokenWasEphemeral ? 'ephemeral' : 'operator_env',
-        ...(tokenWasEphemeral ? { ephemeralToken: effectiveToken } : {}),
       }),
     );
   } else {

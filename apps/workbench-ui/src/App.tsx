@@ -59,6 +59,8 @@ import {
   getWorkbenchThread,
   loadWorkbenchPreferences,
   fetchJson,
+  compositorLabel,
+  fetchWorkbenchPhase60Status,
   listWorkbenchThreadsPage,
   loadWorkbenchSnapshot,
   saveWorkbenchPreferences,
@@ -572,9 +574,12 @@ function WorkbenchApp() {
     const refresh = async () => {
       const revision = pauseRevision.current;
       try {
-        const { tray } = await fetchJson<{ tray?: Record<string, unknown> }>('/api/workbench/decision-summary', { signal });
+        const [{ tray }, local] = await Promise.all([
+          fetchJson<{ tray?: Record<string, unknown> }>('/api/workbench/decision-summary', { signal }),
+          fetchWorkbenchPhase60Status().then(compositorLabel).catch(() => null),
+        ]);
         if (tray && !signal.aborted && revision === pauseRevision.current && !pauseBusy.current) {
-          await native.core?.invoke('set_tray_decision_cockpit', { input: tray });
+          await native.core?.invoke('set_tray_decision_cockpit', { input: { ...tray, local_compositor_label: local } });
         }
       } catch { /* The web-only Workbench and older shells have no native menu. */ }
     };

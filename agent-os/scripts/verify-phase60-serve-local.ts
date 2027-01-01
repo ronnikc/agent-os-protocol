@@ -25,11 +25,13 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { Ajv2020 } from 'ajv/dist/2020.js';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+  LocalOfflineProvider,
   LocalCompositorError,
   LocalInferenceCompositor,
   parseEnrolledEnginesEnv,
@@ -47,7 +49,7 @@ interface MockEngineHandle {
   port: number;
   baseUrl: string;
   stats: MockEngineStats;
-  setMode: (mode: 'normal' | 'redirect' | 'drop-mid-stream' | 'slow-timeout' | 'http-500') => void;
+  setMode: (mode: 'normal' | 'redirect' | 'drop-mid-stream' | 'slow-timeout' | 'http-500' | 'partial-json' | 'split-done' | 'responses-done' | 'false-done') => void;
   close: () => Promise<void>;
 }
 
@@ -57,7 +59,7 @@ async function startMockLocalEngine(opts: {
   ollamaStyle?: boolean;
 }): Promise<MockEngineHandle> {
   const stats: MockEngineStats = { probeRequests: [], inferRequests: [], abortedCount: 0 };
-  let mode: 'normal' | 'redirect' | 'drop-mid-stream' | 'slow-timeout' | 'http-500' = 'normal';
+  let mode: 'normal' | 'redirect' | 'drop-mid-stream' | 'slow-timeout' | 'http-500' | 'partial-json' | 'split-done' | 'responses-done' | 'false-done' = 'normal';
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = req.url ?? '/';
@@ -96,6 +98,24 @@ async function startMockLocalEngine(opts: {
           res.end();
           return;
         }
+        if (mode === 'partial-json') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.write('{"id":"partial"');
+          setTimeout(() => res.destroy(), 25);
+          return;
+        }
+        if (mode === 'split-done' || mode === 'responses-done' || mode === 'false-done') {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          if (mode === 'split-done') {
+            res.write('data: [DO');
+            setTimeout(() => res.end('NE]\r\n\r\n'), 25);
+          } else if (mode === 'responses-done') {
+            res.end('event: response.completed\ndata: {"type":"response.completed"}\n\n');
+          } else {
+            res.end('data: {"choices":[{"delta":{"content":"[DONE]"}}]}\n\n');
+          }
+          return;
+        }
         if (mode === 'http-500') {
           res.statusCode = 503;
           res.end(JSON.stringify({ error: 'backend_overloaded' }));
@@ -108,7 +128,7 @@ async function startMockLocalEngine(opts: {
               res.end(JSON.stringify({ id: 'late', choices: [] }));
             }
           }, 5_000);
-          req.once('close', () => {
+          res.once('close', () => {
             clearTimeout(timer);
             stats.abortedCount += 1;
           });
@@ -276,6 +296,50 @@ async function main(): Promise<void> {
 
   try {
     const bound = await compositor.start();
+
+    await runCase('Review: discovery cannot replace an enrollment by reusing its ID', async () => {
+      const pinned = new LocalInferenceCompositor({
+        enrolledEngines: [{ id: 'pinned', family: 'ollama', baseUrl: engineA.baseUrl, capabilities: { streaming: false } }],
+      });
+      await pinned.discoverAllowlistedEngines([{ id: 'pinned', family: 'llamacpp', baseUrl: engineB.baseUrl }]);
+      const [first] = pinned.listEngines();
+      assert.equal(first?.baseUrl, engineA.baseUrl);
+      assert.equal(first.capabilities.streaming, false);
+      await pinned.discoverAllowlistedEngines();
+      assert.ok(pinned.listEngines().find(e => e.id === 'pinned')?.models.includes('qwen2.5-coder:7b'));
+    });
+
+    await runCase('Review: partial JSON is never replayed and SSE completion is frame-aware', async () => {
+      const proxy = new LocalInferenceCompositor({
+        bindPort: 0, clients: [{ clientId: 'fixture', token: adminToken, scopes: ['local:infer'] }],
+        enrolledEngines: [engineA, engineB].map((e, i) => ({
+          id: `local-${i}`, family: 'llamacpp', baseUrl: e.baseUrl, models: ['demo'],
+        })),
+      });
+      const { url } = await proxy.start();
+      try {
+        const call = (stream: boolean, responses = false) => fetch(url + (responses ? '/v1/responses' : '/v1/chat/completions'), {
+          method: 'POST', headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: 'demo', stream, ...(responses ? { input: 'ping' } : { messages: [] }) }),
+        });
+        const count = engineB.stats.inferRequests.length;
+        engineA.setMode('split-done');
+        assert.doesNotMatch(await (await call(true)).text(), /UPSTREAM_STREAM_INTERRUPTED/);
+        engineA.setMode('responses-done');
+        assert.doesNotMatch(await (await call(true, true)).text(), /UPSTREAM_STREAM_INTERRUPTED/);
+        engineA.setMode('partial-json');
+        const partial = await call(false);
+        assert.equal(partial.status, 503);
+        assert.equal((await partial.json() as { details: { retryPerformed: boolean } }).details.retryPerformed, false);
+        assert.equal(engineB.stats.inferRequests.length, count);
+        await proxy.enrollEngine({ id: 'local-0', family: 'llamacpp', baseUrl: engineA.baseUrl, models: ['demo'] });
+        engineA.setMode('false-done');
+        assert.match(await (await call(true)).text(), /UPSTREAM_STREAM_INTERRUPTED/);
+      } finally {
+        engineA.setMode('normal');
+        await proxy.stop();
+      }
+    });
 
     await runCase('1. Bounded discovery probes read-only without prompts/secrets; discovery never authorizes engines', async () => {
       const discovered = await compositor.discoverAllowlistedEngines();
@@ -584,6 +648,7 @@ async function main(): Promise<void> {
       assert.equal(engineB.stats.inferRequests.length, inferCountBeforeB, 'Timed-out request must NOT silently retry on engineB');
 
       // Client cancellation aborts upstream request cleanly
+      const abortedBefore = engineA.stats.abortedCount;
       const cancelController = new AbortController();
       const cancelPromise = fetch(`${bound.url}/v1/chat/completions`, {
         method: 'POST',
@@ -599,7 +664,7 @@ async function main(): Promise<void> {
       cancelController.abort();
       await cancelPromise;
       await new Promise((r) => setTimeout(r, 80));
-      assert.ok(engineA.stats.abortedCount >= 1, 'Client cancellation must propagate abort upstream');
+      assert.ok(engineA.stats.abortedCount > abortedBefore, 'Client cancellation must propagate abort upstream');
 
       // Mid-stream crash after first chunk -> emits error event, retryPerformed=false, zero silent retry on engineB!
       engineA.setMode('drop-mid-stream');
@@ -669,6 +734,10 @@ async function main(): Promise<void> {
           env: {
             ...process.env,
             AGENT_OS_SERVE_LOCAL_TOKEN: cliToken,
+            AGENT_OS_SERVE_LOCAL_TIERED_PAIR: JSON.stringify({
+              draftEngineId: 'cli-llamacpp', draftModel: 'llama-3.2:3b',
+              targetEngineId: 'cli-ollama', targetModel: 'qwen2.5-coder:7b',
+            }),
             AGENT_OS_SERVE_LOCAL_STATE_DIR: join(tmpStateRoot, 'cli-state'),
             AGENT_OS_SERVE_LOCAL_ENROLLED_ENGINES: enrolledPayload,
           },
@@ -712,8 +781,36 @@ async function main(): Promise<void> {
           body: JSON.stringify({ model: 'qwen2.5-coder:7b', messages: [{ role: 'user', content: 'ping' }] }),
         });
         assert.equal(liveChat.status, 200);
+        assert.equal(liveChat.headers.get('x-agent-os-local-route'), 'rollback');
+        // The same process must service a Desktop Projects local provider without exposing its token.
+        const previous = process.env;
+        try {
+          process.env = { ...previous, AGENT_OS_SERVE_LOCAL_PORT: new URL(ready.url).port, AGENT_OS_SERVE_LOCAL_TOKEN: cliToken };
+          const provider = new LocalOfflineProvider({ id: 'lmstudio-local', label: 'Local', defaultBaseUrl: ready.url + '/v1' });
+          await provider.configure({ id: 'lmstudio-local', model: 'qwen2.5-coder:7b' });
+          const reply = await provider.complete({ messages: [{ role: 'user', content: 'desktop' }] });
+          assert.equal(reply.content, 'completion-from-ollama-a');
+          for (const engine of [engineA, engineB]) {
+            const last = engine.stats.inferRequests.at(-1)!;
+            assert.equal(last.headers.authorization, undefined);
+            assert.match(last.body, /desktop/);
+          }
+        } finally {
+          process.env = previous;
+        }
         const liveChatJson = (await liveChat.json()) as { choices: Array<{ message: { content: string } }> };
         assert.equal(liveChatJson.choices[0]?.message.content, 'completion-from-ollama-a');
+        const readStatus = await fetch(`${ready.url}/telemetry`, { headers: { Authorization: `Bearer ${cliToken}` } });
+        const { telemetry } = await readStatus.json() as { telemetry: { engines: Array<{ id: string; lastTurn?: { route: string } }> } };
+        const schema = JSON.parse(readFileSync(join(repoRoot, 'docs/phase-60/local-compositor-v1.schema.json'), 'utf8'));
+        const validate = new Ajv2020().compile(schema);
+        assert.ok(validate(telemetry), JSON.stringify(validate.errors));
+        assert.equal(telemetry.engines.find(e => e.id === 'cli-ollama')?.lastTurn?.route, 'rollback');
+        assert.ok(!JSON.stringify(telemetry).includes(cliToken));
+        const refused = await fetch(`${ready.url}/admin/drain`, {
+          method: 'POST', headers: { Authorization: `Bearer ${cliToken}` }, body: JSON.stringify({ engineId: 'cli-ollama' }),
+        });
+        assert.equal(refused.status, 403);
       } finally {
         killProcessTree(child);
       }

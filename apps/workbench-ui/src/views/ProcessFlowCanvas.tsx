@@ -10,6 +10,7 @@
  * via synchronized `Board` view, and docks a truthful multi-window source-and-age quota/spend footer.
  */
 
+import { compositorLabel, fetchWorkbenchPhase60Status } from '../api';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -215,6 +216,21 @@ export function ProcessFlowCanvas({
   onStatus,
 }: ProcessFlowCanvasProps) {
   const isControlled = snapshotOverride !== undefined;
+  const [compositor, setCompositor] = useState<string | null>(null);
+  useEffect(() => {
+    if (disableLiveStream || isControlled) {
+      setCompositor(null);
+      return;
+    }
+    let active = true;
+    const update = async () => {
+      const label = await fetchWorkbenchPhase60Status().then(compositorLabel).catch(() => 'Gateway unavailable');
+      if (active) setCompositor(label);
+    };
+    void update();
+    const timer = window.setInterval(() => void update(), 15_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [disableLiveStream, isControlled]);
   const [liveSnapshot, setLiveSnapshot] = useState<ProcessFlowSnapshotView | null>(null);
   const [loading, setLoading] = useState<boolean>(!isControlled);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -1335,10 +1351,10 @@ export function ProcessFlowCanvas({
               {snapshot ? formatUsdMetric(snapshot.spend.reservedUsd) : 'unavailable'}
             </strong>
           </div>
-          <div className="pf-metric-chip" data-testid="pf-local-compositor-chip">
+          <div className="pf-metric-chip" data-testid="pf-local-compositor-chip" data-loaded={Boolean(compositor)}>
             <span className="pf-metric-label">Local compositor</span>
             <strong className="pf-metric-val">
-              127.0.0.1:11435 · 7 engines · $0
+              <span title={compositor ?? undefined}>{compositor?.split(' · ').slice(0, 2).join(' · ') ?? 'Unavailable'}</span>
             </strong>
           </div>
         </div>
