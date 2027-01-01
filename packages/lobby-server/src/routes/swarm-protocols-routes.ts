@@ -67,8 +67,10 @@ function getOrCreateLobbyState(
   if (existing) return existing;
 
   const lobbyHash = createHash('sha256').update(lobbyId).digest('hex').slice(0, 24);
+  const ephemeralNonce = `${process.pid}-${randomBytes(6).toString('hex')}`;
+  const baseRoot = process.env.AGENT_OS_PHASE59_STATE_DIR?.trim() || join(tmpdir(), 'agent-os-lobby-phase59');
   const rootDir = assertSafeSwarmBusStorageDir(
-    join(tmpdir(), 'agent-os-lobby-phase59', `lobby-${lobbyHash}`),
+    join(baseRoot, `lobby-${lobbyHash}-${ephemeralNonce}`),
     [process.cwd()],
   );
   const state: HostedSwarmProtocolState = {

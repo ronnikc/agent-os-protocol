@@ -93,8 +93,9 @@ export class DesktopPhase59SwarmProtocolRuntime {
         ? resolve(process.env.AGENT_OS_PHASE59_STATE_DIR.trim())
         : join(getDefaultOsUserDataDir(), 'phase59-swarm-protocols');
 
+    const ephemeralSuffix = opts.journalHmacKey ? '' : `-${process.pid}-${randomBytes(6).toString('hex')}`;
     const rootDir = assertSafeSwarmBusStorageDir(
-      join(baseRoot, `desktop-${scopeHash}`),
+      join(baseRoot, `desktop-${scopeHash}${ephemeralSuffix}`),
       this.forbiddenCheckoutDirs,
     );
     this.storeDir = join(rootDir, 'engine');
