@@ -6,7 +6,24 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Thu, 31 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Fri, 01 Jan 2027 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v8.3.0: Elastic Actor Hibernation, Snapshot Migration &amp; Worker-Slot Multiplexing</title>
+      <link>https://agent-os-protocol.com/news/v8.3.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v8.3.0.html</guid>
+      <pubDate>Fri, 01 Jan 2027 12:00:00 GMT</pubDate>
+      <description>v8.3.0 ships Phase 58 (&quot;Elastic Actor Hibernation, Snapshot Migration &amp; Worker-Slot Multiplexing&quot;) plus the Concordium Agent Wallet 2.12.2.6 homepage showcase: hibernate paused or approval-waiting agents into signed, encrypted, secret-scrubbed Actor Hibernation Bundles (AES-256-GCM + Ed25519) with exact byte and per-row SHA-256 verification; reclaim worker slots under a strict hard ceiling after lease fencing (409 WORK_UNIT_FENCED) and canary-verified workspace zeroization (quarantining cleanup faults fail-closed); resume transparently on any eligible worker with async-reserved atomic wake CAS and opt-in restart recovery; and inspect all 12 frames of the zero-network 100-actor / 20-worker Fleet Handoff Replay at /proof-pack/fleet-handoff-replay.html. Waiting on human approvals or external checks should never pin down scarce local containers or paired GPU slots. v8.3.0 makes worker capacity elastic without loosening cryptographic accountability: every checkpoint scrubs secrets, verifies every restored byte and row, enforces local_only pinning, quarantines dirty slots instead of risking cross-tenant leaks, and explicitly labels 5:1 slot multiplexing as capacity sharing rather than a single-task speedup.</description>
+      <category>v8.3.0</category>
+      <category>Minor Release</category>
+      <category>Phase 58</category>
+      <category>Actor Hibernation</category>
+      <category>Snapshot Migration</category>
+      <category>Worker-Slot Multiplexing</category>
+      <category>Fleet Replay</category>
+      <category>Canary Quarantine</category>
+      <category>Linux bwrap</category>
+      <category>Concordium Agent Wallet</category>
+    </item>
     <item>
       <title>Agent OS Protocol v8.2.0: Unified Human-Agent Workspace, Async Cursors &amp; Zero-Ops Bucket Snapshots</title>
       <link>https://agent-os-protocol.com/news/v8.2.0.html</link>

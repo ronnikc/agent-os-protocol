@@ -9,6 +9,49 @@
 
 export const NEWS_POSTS = [
   {
+    version: '8.3.0',
+    slug: 'v8.3.0',
+    date: '2027-01-01',
+    phase: 'Phase 58 · Minor Release',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v8.3.0: Elastic Actor Hibernation, Snapshot Migration & Worker-Slot Multiplexing',
+    summary:
+      'v8.3.0 ships Phase 58 ("Elastic Actor Hibernation, Snapshot Migration & Worker-Slot Multiplexing") plus the Concordium Agent Wallet 2.12.2.6 homepage showcase: hibernate paused or approval-waiting agents into signed, encrypted, secret-scrubbed Actor Hibernation Bundles (AES-256-GCM + Ed25519) with exact byte and per-row SHA-256 verification; reclaim worker slots under a strict hard ceiling after lease fencing (409 WORK_UNIT_FENCED) and canary-verified workspace zeroization (quarantining cleanup faults fail-closed); resume transparently on any eligible worker with async-reserved atomic wake CAS and opt-in restart recovery; and inspect all 12 frames of the zero-network 100-actor / 20-worker Fleet Handoff Replay at /proof-pack/fleet-handoff-replay.html.',
+    whyItMatters:
+      'Waiting on human approvals or external checks should never pin down scarce local containers or paired GPU slots. v8.3.0 makes worker capacity elastic without loosening cryptographic accountability: every checkpoint scrubs secrets, verifies every restored byte and row, enforces local_only pinning, quarantines dirty slots instead of risking cross-tenant leaks, and explicitly labels 5:1 slot multiplexing as capacity sharing rather than a single-task speedup.',
+    highlights: [
+      {
+        title: 'Signed Encrypted Secret-Scrubbed Actor Hibernation Bundles (V9-14, #917, #920)',
+        body: 'Ships packages/protocol-core/src/actor-hibernation.ts and actor-hibernation-v1.schema.json sealing workspace deltas, ordered file manifests (byte SHA-256 + per-row digests), deletions, thread cursors, pending gates, and unresolved external attempts inside AES-256-GCM (AAD-bound) + Ed25519 envelopes verified against independently provisioned keys. Catches swapped or modified files even when counts and totals match (409 SNAPSHOT_ARTIFACT_MISMATCH), refuses secrets/grants/handles (403 HIBERNATION_SECRET_FORBIDDEN), blocks symlinks/hardlinks/unsafe paths/collisions, pins local_only actors (403 LOCAL_ONLY_REMOTE_OFFLOAD_BLOCKED, 0 outbound bytes), and retains prior verified generations atomically outside checkouts across crashes and ENOSPC.',
+      },
+      {
+        title: 'Elastic Worker-Slot Multiplexer, Canary Quarantine & Cross-Worker Migration (V9-15, #918, #920)',
+        body: 'Ships packages/protocol-core/src/worker-slot-multiplexer.ts enforcing a strict active-slot ceiling (verified live at 20 actors on 4 slots across Desktop, Hosted SQLite WAL v3/v4, and real confined Linux bubblewrap slots on Ubuntu CI). Enforces quiesce -> durable verified checkpoint -> lease fence (409 WORK_UNIT_FENCED) before artifact writes -> workspace/cache/log zeroization + canary scan -> fail-closed quarantine on cleanup failure (500 SLOT_CLEANUP_FAILED). Reserves slot capacity across async restores with atomic generation CAS (409 HIBERNATION_ALREADY_CLAIMED), binds remote workers strictly to the live machine registry, and recovers pending human gates and lease history across opt-in restarts.',
+      },
+      {
+        title: 'Offline 100/20 Fleet Handoff Replay & Strict-CSP Elastic Slot Panels (V9-15, #919, #920)',
+        body: 'Try all 12 frames of the deterministic zero-key 100-actor / 20-worker Fleet Handoff Replay offline at /proof-pack/fleet-handoff-replay.html (strict connect-src none CSP, zero network calls, zero inline styles, explicitly labeled capacitySharingOnly: true and offline_synthetic_replay). Adds click-to-inspect Elastic Slot Density panels inside Desktop Workbench (Process Flow & Settings) and Hosted Panel (zero guest 401/403 fetches), verified via real Chrome CDP at 1440x900 and 390x844, with npm run verify-phase58 wired at the front of verify-all.',
+      },
+      {
+        title: 'Concordium Agent Wallet 2.12.2.6 Showcase & Scoped Docs/Website CI (#921, #922)',
+        body: 'Updates /concordium-agent-wallet/ to build 2.12.2.6 with expanded automatic-payment and limits gallery screens, adds a dedicated Concordium Agent Wallet section on the homepage, and introduces scoped CI routing for pure website and documentation PRs.',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Honest six-class evidence boundaries & Astra independent review',
+        text: 'Phase 58 PRs #916-#919 and Astra independent review & remediation PR #920 (merged at c95f61d2, tree 6cfff81e, preserved after #921 at a0e32657) passed all PR verification (7/7), dependency audit (5/5), and main verification/deployment jobs (8/8 across Ubuntu executing real Linux bubblewrap confined slots and Windows verify-all), plus 4-process local restart recovery checks and live /health, 15/15 read-only lobby probes, and all 12 frames of public /proof-pack/fleet-handoff-replay.html at 1440x900 and 390x844. Durable restart recovery requires operator-configured private storage and independent keys; default keys stay ephemeral per process. The 100/20 replay is synthetic and demonstrates capacity sharing only. Release-specific verification runs on release/v8.3.0, with post-tag SDK/installer publication and download manifest sync tracked separately per RELEASING.md.',
+      },
+      {
+        label: 'Separate tracks preserved (V9-24)',
+        text: 'SignPath Foundation declined Windows OSS signing (no reapplication pending); Windows Authenticode publisher certificate, Apple Developer Program notarization, production Tauri updater signing, Microsoft Store MSIX, live external provider trials, live physical multi-machine execution, physical AMD Ryzen AI Max+ 392 / Radeon 8060S checks (O1-O8), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restrictions, locked Phase 38-42 docs, and Draft PRs #647 & #781 remain separate tracks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase58 && npm run verify-ui && npm run verify-release-workflows && npm run verify-all',
+    tags: ['v8.3.0', 'Minor Release', 'Phase 58', 'Actor Hibernation', 'Snapshot Migration', 'Worker-Slot Multiplexing', 'Fleet Replay', 'Canary Quarantine', 'Linux bwrap', 'Concordium Agent Wallet'],
+  },
+  {
     version: '8.2.0',
     slug: 'v8.2.0',
     date: '2026-12-31',
