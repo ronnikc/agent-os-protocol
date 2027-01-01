@@ -364,6 +364,67 @@ section.p41-card {
   }
 }
 
+.agent-wallet-promo {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: clamp(24px, 5vw, 64px);
+  align-items: center;
+}
+
+.agent-wallet-promo h2 {
+  font-size: clamp(30px, 4vw, 46px);
+  line-height: 1.12;
+  margin: 14px 0 16px;
+}
+
+.agent-wallet-promo-copy > p,
+.agent-wallet-promo li {
+  color: var(--color-text-muted);
+}
+
+.agent-wallet-promo ul {
+  list-style: none;
+  margin: 18px 0 22px;
+}
+
+.agent-wallet-promo li {
+  padding: 12px 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.agent-wallet-promo li strong {
+  color: var(--color-text);
+}
+
+.agent-wallet-promo .p38-muted {
+  margin-top: 16px;
+  font-size: 14px;
+}
+
+.agent-wallet-promo-shots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.agent-wallet-promo-shots img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+}
+
+.agent-wallet-promo-shots img + img {
+  margin-top: 36px;
+}
+
+@media (max-width: 860px) {
+  .agent-wallet-promo {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* Hero Section (.p41-site-header is sticky, so top padding stays compact) */
 .hero {
   padding: 28px 24px 28px;
