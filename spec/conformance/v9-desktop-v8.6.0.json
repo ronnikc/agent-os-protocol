@@ -1,0 +1,155 @@
+{
+  "schemaVersion": 3,
+  "projects": [
+    {
+      "schemaVersion": "phase47.project.v1",
+      "project_id": "proj_e514137615e54bdc",
+      "lobby_id": "desktop:6c5806cb7fcd33fa",
+      "name": "Track A · Software Fleet Repair",
+      "goal": "Repair absent quota formatting with hibernation migration, Adversarial Debate, and exact trimmed-tree retest.",
+      "owner_id": "owner-release-lead",
+      "members": [
+        {
+          "principalId": "owner-release-lead",
+          "role": "project_manager",
+          "lobbyRoleSnapshot": "owner",
+          "addedAt": "2027-01-02T15:57:21.251Z",
+          "addedBy": "owner-release-lead",
+          "status": "active"
+        }
+      ],
+      "visibility": "private",
+      "status": "active",
+      "revision": 1,
+      "created_at": "2027-01-02T15:57:21.251Z",
+      "updated_at": "2027-01-02T15:57:21.251Z",
+      "archived_at": null,
+      "archived_by": null,
+      "governing_policy_ref": "workspace-policy:desktop:6c5806cb7fcd33fa",
+      "repository_scope": null,
+      "selected_roster_ids": [
+        "software-repair-actor",
+        "software-debate-reviewer"
+      ],
+      "team_preset": null,
+      "boss_agent_id": "software-debate-reviewer",
+      "root_thread_id": "thr_98dfb8a1",
+      "context_index_ref": "project:proj_e514137615e54bdc",
+      "limits": {
+        "maxActiveWorkers": 3,
+        "maxChildThreads": 4,
+        "maxChildThreadDepth": 1,
+        "maxConcurrentWorktrees": 2
+      },
+      "credential_profile_refs": [],
+      "schedule_constraints": {
+        "allowScheduledTasks": false
+      }
+    },
+    {
+      "schemaVersion": "phase47.project.v1",
+      "project_id": "proj_0b56ebdf8d004f43",
+      "lobby_id": "desktop:6c5806cb7fcd33fa",
+      "name": "Track B · Companion Fleet Coordinator",
+      "goal": "Concurrent non-code coordinator visible simultaneously on the Process Flow Canvas.",
+      "owner_id": "owner-release-lead",
+      "members": [
+        {
+          "principalId": "owner-release-lead",
+          "role": "project_manager",
+          "lobbyRoleSnapshot": "owner",
+          "addedAt": "2027-01-02T15:57:21.273Z",
+          "addedBy": "owner-release-lead",
+          "status": "active"
+        }
+      ],
+      "visibility": "private",
+      "status": "active",
+      "revision": 1,
+      "created_at": "2027-01-02T15:57:21.273Z",
+      "updated_at": "2027-01-02T15:57:21.273Z",
+      "archived_at": null,
+      "archived_by": null,
+      "governing_policy_ref": "workspace-policy:desktop:6c5806cb7fcd33fa",
+      "repository_scope": null,
+      "selected_roster_ids": [
+        "noncode-fleet-boss",
+        "software-debate-reviewer"
+      ],
+      "team_preset": null,
+      "boss_agent_id": "noncode-fleet-boss",
+      "root_thread_id": "thr_3d9ebbe8",
+      "context_index_ref": "project:proj_0b56ebdf8d004f43",
+      "limits": {
+        "maxActiveWorkers": 2,
+        "maxChildThreads": 2,
+        "maxChildThreadDepth": 1,
+        "maxConcurrentWorktrees": 1
+      },
+      "credential_profile_refs": [],
+      "schedule_constraints": {
+        "allowScheduledTasks": false
+      }
+    }
+  ],
+  "idempotencyKeys": {},
+  "plans": [],
+  "outbox": [
+    {
+      "operation_id": "dop_7e613416-23a",
+      "idempotency_key": "p62-sw-fleet-dispatch-1",
+      "project_id": "proj_e514137615e54bdc",
+      "lobby_id": "desktop:6c5806cb7fcd33fa",
+      "task_id": "dtask_2fb13007-284",
+      "work_unit_id": "wu-quota-fix",
+      "child_thread_id": "thr_5e8700fc",
+      "attempt_id": "datt_dc7a4d26",
+      "assignment_revision": 1,
+      "lease_token": "synthetic-offline-lease",
+      "runtime_session_id": null,
+      "instruction": "Update quota-format.mjs to emit unavailable for null/undefined.",
+      "repo_sha": "1111111111111111111111111111111111111111",
+      "dependency_digests": {},
+      "deliverable_kind": "code_repo",
+      "assignee_agent_id": "software-repair-actor",
+      "reviewer_agent_id": "software-debate-reviewer",
+      "depends_on": [],
+      "target_paths": [
+        "quota-format.mjs"
+      ],
+      "acceptance_checks": [
+        "node test.mjs"
+      ],
+      "requires_worktree": true,
+      "worktree_branch": null,
+      "worktree_path": null,
+      "status": "active",
+      "continuation_boundary": "desktop_local_stops_on_sleep",
+      "provider_profile": "local-roster",
+      "billing_mode": "free_local",
+      "local_only": true,
+      "estimated_cost_usd": 0,
+      "blocked_by_request_id": null,
+      "blocked_reason": "preparing_isolated_worktree",
+      "requires_human_approval": false,
+      "approval_category": null,
+      "required": true,
+      "disposition": "active",
+      "context_snapshot_digest": "7e01ed3b6b260799406722c9f576cfd9414e8ff5f902706ded4079ba4913182e",
+      "context_refs": [],
+      "context_revision": 0,
+      "evidence": null,
+      "seen_result_ids": [],
+      "last_error": null,
+      "created_at": "2027-01-02T15:57:21.282Z",
+      "updated_at": "2027-01-02T15:57:21.282Z",
+      "completed_at": null
+    }
+  ],
+  "requests": [],
+  "clarificationReplies": [],
+  "consumedReceiptDigests": [],
+  "contextItems": [],
+  "forgeState": null,
+  "deliveryRecords": {}
+}

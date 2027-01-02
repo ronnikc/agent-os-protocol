@@ -1,0 +1,195 @@
+{
+  "envelope_schema": "agent-os/delivery-record-envelope/v1.1",
+  "record": {
+    "schema_version": "1.1",
+    "delivery_record_id": "deliv-p62-boxes-cmp-001-rev2",
+    "created_at": "2027-01-02T12:00:00.000Z",
+    "agreement": {
+      "project_id": "proj-p62-shipping-boxes",
+      "task_id": "task-p62-boxes-compare",
+      "operation_id": "op-p62-boxes-v1",
+      "assignment_revision": 2,
+      "input_digest": "0a705bc8403cf48e1378a9b6481506d41c36b1ff4be67f44d87e5d91edb3e6c4",
+      "acceptance_checks": [
+        "supplier-quote-alpine-verified",
+        "supplier-quote-nordic-verified",
+        "supplier-quote-baltic-freight-rereviewed",
+        "swarm-p2p-and-debate-consensus"
+      ],
+      "allowed_scope": [
+        "three_supplier_comparison_zero_wallet",
+        "peer_to_peer_and_adversarial_debate",
+        "no_live_ordering"
+      ],
+      "owner_id": "owner-ops-lead",
+      "budget_ceiling_usd": 0,
+      "expires_at": null,
+      "required_v1_1_extensions": [
+        "swarm_protocol_consensus"
+      ]
+    },
+    "actors": {
+      "attempt_id": "attempt-p62-noncode-rev2",
+      "worker": {
+        "account_id": "acct-analyst-worker",
+        "agent_id": "procurement-analyst",
+        "model_id": "fixture/qwen2.5-32b-local",
+        "display_name": "Procurement Analyst (Fixture)"
+      },
+      "reviewer": {
+        "account_id": "acct-independent-reviewer",
+        "agent_id": "procurement-checker",
+        "model_id": "human-operator",
+        "display_name": "Independent Reviewer (Fixture)"
+      },
+      "execution_location": "desktop_local",
+      "decision_receipt_digests": []
+    },
+    "changes": {
+      "base_sha": "91f95977cc3f1d8ca8f2a84a4638e341aefa1c7590531341ebbd67d0e7d13f64",
+      "pr_head_sha": null,
+      "tested_tree_sha256": "a77da7c0675756ad545897f088205f0a331811ce00fc0a40a6395467e7b83913",
+      "reviewed_selection_digest": "a77da7c0675756ad545897f088205f0a331811ce00fc0a40a6395467e7b83913",
+      "selected_files": [
+        "alpine-boxes-rev1.txt",
+        "baltic-boxes-rev2.txt",
+        "nordic-boxes-rev1.txt",
+        "comparison/printed-shipping-boxes-rev2.md"
+      ],
+      "pr_number": null,
+      "pr_url": null,
+      "pr_draft": false,
+      "merged_sha": null
+    },
+    "checks": [
+      {
+        "check_id": "supplier-quote-alpine-verified",
+        "name": "Alpine Boxworks SHA-256 & exact cents/freight/deadline/warranty check (preserved_verified)",
+        "provenance": "aos_verified",
+        "runner_id": "aos-supplier-comparison-verifier",
+        "attempt_id": "attempt-p62-noncode-rev2",
+        "observed_at": "2027-01-02T12:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "4eaae2020e0ab2e578479c15a5c8d34b0289bfa5f7ecda620f144e92a8652794"
+      },
+      {
+        "check_id": "supplier-quote-nordic-verified",
+        "name": "Nordic Pack SHA-256 & exact cents/freight/deadline/warranty check (preserved_verified)",
+        "provenance": "aos_verified",
+        "runner_id": "aos-supplier-comparison-verifier",
+        "attempt_id": "attempt-p62-noncode-rev2",
+        "observed_at": "2027-01-02T12:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "e9a0b60d225cf6ffff750be74000ef699bd81408d3251a7e23de113591d98727"
+      },
+      {
+        "check_id": "supplier-quote-baltic-freight-rereviewed",
+        "name": "Baltic Corrugated freight partial invalidation & independent re-review ($260 -> $860)",
+        "provenance": "aos_verified",
+        "runner_id": "aos-supplier-comparison-verifier",
+        "attempt_id": "attempt-p62-noncode-rev2",
+        "observed_at": "2027-01-02T12:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "cef6df8e8d55b41ee2fd9c8c6436323c7862b365f41f0667f9f1c788645036ce"
+      },
+      {
+        "check_id": "swarm-p2p-and-debate-consensus",
+        "name": "Peer-to-Peer Mesh & Adversarial Debate Ed25519 verified consensus",
+        "provenance": "aos_verified",
+        "runner_id": "aos-swarm-protocol-engine",
+        "attempt_id": "attempt-p62-noncode-rev2",
+        "observed_at": "2027-01-02T12:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "0a20a6d8f87e137adad887b2ecef9b4673235f770848a999f97ed7c5c8067c2b"
+      }
+    ],
+    "cost_breakdown": {
+      "confirmed_usd": 0,
+      "reserved_usd": 0,
+      "estimated_usd": 0,
+      "unresolved_usd": 0,
+      "units": [
+        {
+          "category": "compute",
+          "amount_usd": 0,
+          "freshness": "reported",
+          "unit_label": "Browse only · $0 local fixture"
+        }
+      ]
+    },
+    "open_items": [
+      {
+        "kind": "merge_authority",
+        "summary": "Human operator decides whether to place an external order (zero live ordering performed by Agent OS).",
+        "required_authority": "human_procurement_owner"
+      }
+    ],
+    "linked_audit_bundle_sha256": null,
+    "linked_attestation_digest": null,
+    "swarm_protocol_consensus": {
+      "protocol_kind": "adversarial_debate",
+      "round_id": "p62-noncode-debate",
+      "round_tuple_digest": "cdd9275924c54600b61ef87715a3be241167804de44bb61cad24d7584d1e1b72",
+      "message_log_root_digest": "a995591e9208deec56b866214d6d9a28c1313db862ebb77d1c462288e34379b5",
+      "send_budget_used": 3,
+      "send_budget_cap": 16,
+      "quorum_required": 3,
+      "vote_count": 3,
+      "outcome": "decided",
+      "winning_option": "recommend_nordic_4430_alpine_11d",
+      "judge_principal_id": "principal-judge",
+      "votes": [
+        {
+          "vote_id": "vote-p62-noncode-debate-advocate-pro",
+          "voter_principal_id": "principal-pro",
+          "option": "recommend_nordic_4430_alpine_11d",
+          "round_tuple_digest": "cdd9275924c54600b61ef87715a3be241167804de44bb61cad24d7584d1e1b72",
+          "vote_digest": "d2ecc5fea071b063a09be1d119fb2aaf377501764e1ad8580473a3de47a69d11",
+          "voter_public_key_hex": "d7bc900e479ee249b1309250a8d0e42750b9eee019689e627c5ef8cc591fc13a",
+          "signature": "402d02bde52863f8716c75505363d6ddcf5b19c83521908d0bfaa7530a4a7cce00ae09415b2fe79aca7f87db343aac75a50a86ac7cc09c56ef086187aff5f40a"
+        },
+        {
+          "vote_id": "vote-p62-noncode-debate-advocate-con",
+          "voter_principal_id": "principal-con",
+          "option": "recommend_nordic_4430_alpine_11d",
+          "round_tuple_digest": "cdd9275924c54600b61ef87715a3be241167804de44bb61cad24d7584d1e1b72",
+          "vote_digest": "ed5dc28a298828bb61e10a15ef29e2f40fe5549f76f5293caf4074876621294c",
+          "voter_public_key_hex": "19cdc2cad9c01e9064d64c67751829c6dae13e1ac99b87807b12115d895032dc",
+          "signature": "38725c72a6347417cc90176b78b0e2cacc24daa4fb388a3f161140f979119ff7750a7dd73810bcb5d8c2e7034734fc7b776c688c4f5e3864d78e16748bb53e02"
+        },
+        {
+          "vote_id": "vote-p62-noncode-debate-verifier-peer",
+          "voter_principal_id": "principal-verifier",
+          "option": "recommend_nordic_4430_alpine_11d",
+          "round_tuple_digest": "cdd9275924c54600b61ef87715a3be241167804de44bb61cad24d7584d1e1b72",
+          "vote_digest": "1685dcc4aca66e0db71163d59ea9ce9b3c55ac13b3a4f38e8b3b55b89fe6e4c0",
+          "voter_public_key_hex": "a1168a2b4cabc0a5ec1ca3ace227557af30a2c99e995830e7de3df2c2f62e521",
+          "signature": "216c4955929da876231be07c92db3d5e15b6228d319701801639478a00b6cd40155fdbb49522c0d7142b3910eb4bfe36451cf020a0ddb7e484d6f6ab3c7eb60b"
+        }
+      ]
+    },
+    "record_sha256": "6df42d94703856155bfcce7c0ad641608ffe8562aa3e9f3fa1bbe327e951365a"
+  },
+  "redaction_manifest": null,
+  "reproduction_spec": {
+    "input_digest": "0a705bc8403cf48e1378a9b6481506d41c36b1ff4be67f44d87e5d91edb3e6c4",
+    "artifact_digests": {
+      "tested_tree_sha256": "a77da7c0675756ad545897f088205f0a331811ce00fc0a40a6395467e7b83913",
+      "reviewed_selection_digest": "a77da7c0675756ad545897f088205f0a331811ce00fc0a40a6395467e7b83913"
+    },
+    "reproducible_checks": [
+      "supplier-quote-alpine-verified",
+      "supplier-quote-nordic-verified",
+      "supplier-quote-baltic-freight-rereviewed",
+      "swarm-p2p-and-debate-consensus"
+    ],
+    "instructions": "Run npm run verify-phase62-dual-domain-proof from a clean checkout (zero wallet, zero repo, zero paid service)."
+  },
+  "signer": {
+    "scheme": "ed25519",
+    "id": "phase62-example-only",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAUyVplEPPuMsZs0AgrggzSrMNNzASSC+4cdFktp0S7Xo=\n-----END PUBLIC KEY-----"
+  },
+  "envelope_digest": "256e30528f6693e793cd237857247b90e898fc94d565eff77c7f9cc2592d2f75",
+  "signature": "26037a845812a587c60f0d8ebde5216bbc5a6308ff310e9c0ca8a2269723a6a1ecc20a97aa413e708ca9d24d41ed095ecff7f00544767dfa6998005f1b479e00"
+}

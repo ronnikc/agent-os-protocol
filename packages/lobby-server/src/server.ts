@@ -159,6 +159,7 @@ import {
   handleHostedPhase54FlowRoutes,
 } from './routes/phase54-flow-routes.js';
 import { handleHostedPhase55ProofRoutes } from './routes/phase55-proof-routes.js';
+import { handleHostedPhase62ProofRoutes } from './routes/phase62-proof-routes.js';
 import { triageScopedProjectRequest, ProjectOrchestrationError, type HostedDraftBinding, type HostedDraftAdmission, type ProjectDispatchHooks } from './hosted/project-orchestrator.js';
 import {
   canActorAccessRoomWithProjectScope,
@@ -6727,6 +6728,26 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           sessionIdentity,
           isLobbyManager,
           readBody,
+          json,
+        })
+      ) {
+        return;
+      }
+    }
+
+    // Phase 62 / Sprint 62.0.3 — Hosted Proof Pack v3 Read-Only Catalog (Public & Scoped Live 6-Role RBAC)
+    if (path === '/api/v1/agent-lobby/proof-pack-v3' || path.endsWith('/proof-pack-v3')) {
+      if (
+        await handleHostedPhase62ProofRoutes({
+          path,
+          req,
+          res,
+          store,
+          scopedLobby,
+          isVerifiedPlatformAdminReq,
+          verifiedAdminIdentity,
+          sessionIdentity,
+          isLobbyManager,
           json,
         })
       ) {

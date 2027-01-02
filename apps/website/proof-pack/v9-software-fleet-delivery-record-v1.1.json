@@ -1,0 +1,202 @@
+{
+  "envelope_schema": "agent-os/delivery-record-envelope/v1.1",
+  "record": {
+    "schema_version": "1.1",
+    "delivery_record_id": "deliv-p62-sw-dop_614aa192-46d",
+    "created_at": "2027-01-02T12:00:00.000Z",
+    "agreement": {
+      "project_id": "proj_f872859a119d4b6c",
+      "task_id": "dtask_51d7c560-4aa",
+      "operation_id": "dop_614aa192-46d",
+      "assignment_revision": 2,
+      "input_digest": "2a3a091bf8ec28a64fb575abe1c89e23deb68d436b1564c6ca2871050a6d4d15",
+      "acceptance_checks": [
+        "quota-format-unit",
+        "debate-consensus-verified",
+        "hibernation-restore-verified"
+      ],
+      "allowed_scope": [
+        "isolated_worktree_edit",
+        "hibernation_migration",
+        "adversarial_debate",
+        "draft_pr_intent_only"
+      ],
+      "owner_id": "owner-release-lead",
+      "budget_ceiling_usd": 0,
+      "expires_at": null,
+      "required_v1_1_extensions": [
+        "actor_migrations",
+        "swarm_protocol_consensus"
+      ]
+    },
+    "actors": {
+      "attempt_id": "datt_c970fe2d",
+      "worker": {
+        "account_id": "acct-sw-worker",
+        "agent_id": "software-repair-actor",
+        "model_id": "fixture/qwen2.5-coder:32b",
+        "display_name": "Software Repair Actor (Fixture)"
+      },
+      "reviewer": {
+        "account_id": "acct-sw-reviewer",
+        "agent_id": "software-debate-reviewer",
+        "model_id": "human-operator",
+        "display_name": "Independent Code Reviewer (Fixture)"
+      },
+      "execution_location": "paired_node",
+      "decision_receipt_digests": [
+        "2e0eb9395c44d2f39fa9512fb4476d2072b30ca40e10a2257bcdc1c80605c135",
+        "48c6468a73faa1dd53d133b1d4baec5327abf5d106b5fc337977890c6ac1a068"
+      ]
+    },
+    "changes": {
+      "base_sha": "b53941782988af9ab428ba777c6f68c0bb9994b0",
+      "pr_head_sha": null,
+      "tested_tree_sha256": "2167fa81401b64688898b82c1f099a5f02a7744c3e61af169cb2e3dcee59629d",
+      "reviewed_selection_digest": "2167fa81401b64688898b82c1f099a5f02a7744c3e61af169cb2e3dcee59629d",
+      "selected_files": [
+        "quota-format.mjs"
+      ],
+      "pr_number": null,
+      "pr_url": null,
+      "pr_draft": true,
+      "merged_sha": null
+    },
+    "checks": [
+      {
+        "check_id": "quota-format-unit",
+        "name": "Exact trimmed worker-2 tree verifier (node test.mjs)",
+        "provenance": "aos_verified",
+        "runner_id": "aos-worker-2-local-verifier",
+        "attempt_id": "datt_c970fe2d",
+        "observed_at": "2027-01-02T12:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "d1fada49b74c61e47ffaac26fd6f196ad0f87258104e30d550789cc0832950ec"
+      },
+      {
+        "check_id": "debate-consensus-verified",
+        "name": "SwarmProtocolEngine Adversarial Debate Ed25519 quorum",
+        "provenance": "aos_verified",
+        "runner_id": "aos-swarm-protocol-engine",
+        "attempt_id": "datt_c970fe2d",
+        "observed_at": "2027-01-02T12:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "9dc4dceb9d67628228c42dc22b5f44f169f57b12bd49fff5e1333c9dbef4cce2"
+      },
+      {
+        "check_id": "hibernation-restore-verified",
+        "name": "ActorHibernationManager AES-256-GCM + Ed25519 byte/row verification on worker-2",
+        "provenance": "aos_verified",
+        "runner_id": "aos-hibernation-verifier",
+        "attempt_id": "datt_c970fe2d",
+        "observed_at": "2027-01-02T12:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "0486c3418502aed3d3ac9e436f1fb76dafd3465a5758d961f264f304bcb9e178"
+      }
+    ],
+    "cost_breakdown": {
+      "confirmed_usd": 0,
+      "reserved_usd": 0,
+      "estimated_usd": 0,
+      "unresolved_usd": 0,
+      "units": [
+        {
+          "category": "compute",
+          "amount_usd": 0,
+          "freshness": "reported",
+          "unit_label": "Browse only · $0 local fixture"
+        }
+      ]
+    },
+    "open_items": [
+      {
+        "kind": "merge_authority",
+        "summary": "Draft PR intent signed locally; zero remote PR created and merge authority stays strictly human-only.",
+        "required_authority": "human_repo_maintainer"
+      }
+    ],
+    "linked_audit_bundle_sha256": null,
+    "linked_attestation_digest": null,
+    "actor_migrations": [
+      {
+        "migration_id": "mig-p62-sw-1",
+        "actor_id": "software-repair-actor",
+        "checkpoint_generation": 1,
+        "checkpoint_sha256": "39d061624e92ba934b66e2feec8922963d09d782e82037aee1b0dd47d3ce105e",
+        "prev_checkpoint_sha256": null,
+        "base_revision": "b53941782988af9ab428ba777c6f68c0bb9994b0",
+        "source_worker_id": "worker-1",
+        "target_worker_id": "worker-2",
+        "file_manifest_sha256": "0486c3418502aed3d3ac9e436f1fb76dafd3465a5758d961f264f304bcb9e178",
+        "restored_manifest_sha256": "0486c3418502aed3d3ac9e436f1fb76dafd3465a5758d961f264f304bcb9e178",
+        "cleanup_canary_scan_result": "passed",
+        "observed_at": "2027-01-02T12:00:00.000Z",
+        "assertion_scope": "producer_recorded_evidence"
+      }
+    ],
+    "swarm_protocol_consensus": {
+      "protocol_kind": "adversarial_debate",
+      "round_id": "p62-sw-debate-1",
+      "round_tuple_digest": "02733f9919ffdb023997d25b2199d7fa818ffd7735346be7bb2eea27d4b6c1c0",
+      "message_log_root_digest": "a995591e9208deec56b866214d6d9a28c1313db862ebb77d1c462288e34379b5",
+      "send_budget_used": 3,
+      "send_budget_cap": 16,
+      "quorum_required": 3,
+      "vote_count": 3,
+      "outcome": "decided",
+      "winning_option": "approve_trimmed_hunk",
+      "judge_principal_id": "principal-judge",
+      "votes": [
+        {
+          "vote_id": "p62-sw-vote-advocate-pro",
+          "voter_principal_id": "principal-pro",
+          "option": "approve_trimmed_hunk",
+          "round_tuple_digest": "02733f9919ffdb023997d25b2199d7fa818ffd7735346be7bb2eea27d4b6c1c0",
+          "vote_digest": "24abba3fe6040bb0c96cfddfdc3da63a0e20c27141a3634849e12134fb3c6880",
+          "voter_public_key_hex": "0924e46e090cb7075b128158ae0041d65c95e0a6d77ee9734b10c382076358db",
+          "signature": "8c6ec7fa12424f5a803bc178cf04c49bc44632d278316a73610d67d8c036b468c312aebfe0e018875a47a28507e82c7164d6d47b75dad0a1c9592ec916cf7605"
+        },
+        {
+          "vote_id": "p62-sw-vote-advocate-con",
+          "voter_principal_id": "principal-con",
+          "option": "approve_trimmed_hunk",
+          "round_tuple_digest": "02733f9919ffdb023997d25b2199d7fa818ffd7735346be7bb2eea27d4b6c1c0",
+          "vote_digest": "7a1b243dee0b4f263a69fd6380c8fcee3df4a2dab45be45ca826e961227e0c02",
+          "voter_public_key_hex": "6e53a0cc123557042aefa67ac460254a7988879c34d3a0aa94e4ca5a2a4d39ed",
+          "signature": "2437f397ce76186f1bc1fd97a680aa6d168a3c171d29901781a3d9f2d5ddc597ae05222263e8bdd99bc4d0bcb7f198cbc489c52ccb3f510d0f5071bfba843502"
+        },
+        {
+          "vote_id": "p62-sw-vote-verifier-peer",
+          "voter_principal_id": "principal-verifier",
+          "option": "approve_trimmed_hunk",
+          "round_tuple_digest": "02733f9919ffdb023997d25b2199d7fa818ffd7735346be7bb2eea27d4b6c1c0",
+          "vote_digest": "46bf3682ec3087a979f5f2e74aaf920c9d67f5ee0bdbaca3882f917b0b324170",
+          "voter_public_key_hex": "5b7ceb746a2e69e7118a7c302593d38938b853fb5581e8a833850045fbf3470c",
+          "signature": "1e5a0b51c055acee54a7abf2fb5c12d978fe238940270f94a6556e75eaa1e8bc54d40111d1d35a90491dc2e36138948a70aa5d08e7b8f267ee48d329463c4b01"
+        }
+      ]
+    },
+    "record_sha256": "d535b1e709fb298300bb4868d7c516d495e76ea897e93bb4015b5edaab64d7c5"
+  },
+  "redaction_manifest": null,
+  "reproduction_spec": {
+    "input_digest": "2a3a091bf8ec28a64fb575abe1c89e23deb68d436b1564c6ca2871050a6d4d15",
+    "artifact_digests": {
+      "tested_tree_sha256": "2167fa81401b64688898b82c1f099a5f02a7744c3e61af169cb2e3dcee59629d",
+      "reviewed_selection_digest": "2167fa81401b64688898b82c1f099a5f02a7744c3e61af169cb2e3dcee59629d"
+    },
+    "reproducible_checks": [
+      "quota-format-unit",
+      "debate-consensus-verified",
+      "hibernation-restore-verified"
+    ],
+    "instructions": "Run npm run verify-phase62-dual-domain-proof from a clean checkout (Browse only · $0, zero remote PR)."
+  },
+  "signer": {
+    "scheme": "ed25519",
+    "id": "phase62-example-only",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAUyVplEPPuMsZs0AgrggzSrMNNzASSC+4cdFktp0S7Xo=\n-----END PUBLIC KEY-----"
+  },
+  "envelope_digest": "30dc4f3b03114f9ccf4f9e63e614aca80512f289682d47c4bd30c8dd8614bf66",
+  "signature": "37b1d00c1b9287d07a60d4477f5bc230f3709f6a117dcedfda3be7532b73049e4f2e343d3e5f28ba0bddc0acd428d30771c732b2e1e5f8f17b43edad2bcbff0f"
+}
