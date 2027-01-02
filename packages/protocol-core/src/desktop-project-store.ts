@@ -131,7 +131,8 @@ export interface DesktopProjectRequestRecord {
   updated_at: string;
 }
 
-interface DesktopProjectStoreFile {
+export interface DesktopProjectStoreFile {
+  v9_upgrade?: { sourceVersion: '8.0.0' | '8.6.0'; targetVersion: '8.6.0' | '9.0.0'; recoveryEpoch: number; backupSha256: string };
   v8_upgrade?: { sourceVersion: string; version: number };
   schemaVersion: number;
   projects: ProjectRecord[];
@@ -287,6 +288,7 @@ export class DesktopProjectStore {
     }
   }
 
+  private v9UpgradeInfo?: DesktopProjectStoreFile['v9_upgrade'];
   private upgradeInfo?: DesktopProjectStoreFile['v8_upgrade'];
 
   private loadFromDiskNoLock(): void {
@@ -295,6 +297,7 @@ export class DesktopProjectStore {
     if (!raw) return;
     const parsed = JSON.parse(raw) as Partial<DesktopProjectStoreFile>;
     this.upgradeInfo = parsed.v8_upgrade;
+    this.v9UpgradeInfo = parsed.v9_upgrade;
     this.projects.clear();
     this.idempotencyKeys.clear();
     if (Array.isArray(parsed.projects)) {
@@ -397,6 +400,7 @@ export class DesktopProjectStore {
     mkdirSync(dirname(this.stateFile), { recursive: true });
     const payload: DesktopProjectStoreFile = {
       schemaVersion: DESKTOP_PROJECT_STORE_SCHEMA_VERSION,
+      ...(this.v9UpgradeInfo ? { v9_upgrade: this.v9UpgradeInfo } : {}),
       ...(this.upgradeInfo ? { v8_upgrade: this.upgradeInfo } : {}),
       projects: [...this.projects.values()],
       idempotencyKeys: Object.fromEntries(this.idempotencyKeys.entries()),

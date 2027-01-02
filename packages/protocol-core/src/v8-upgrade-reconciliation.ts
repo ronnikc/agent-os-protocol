@@ -430,7 +430,7 @@ export function reconcileRestoredExternalActions(
 
 type NativeOutbox = ProjectOutboxRecord & { v8_recovery?: { priorStatus: string; externalChecks: 'required' | 'cleared'; evidenceSha256?: string } };
 
-function protectNative(rec: NativeOutbox): NativeOutbox {
+function protectNative(rec: NativeOutbox, restored = false): NativeOutbox {
   if (!rec || !checkId(rec.operation_id) || !checkId(rec.attempt_id) || !checkId(rec.project_id) ||
       !checkId(rec.lobby_id) || !Number.isSafeInteger(rec.assignment_revision) || rec.assignment_revision < 1 ||
       !['active','publishing','queued','blocked','idle','in_review','completed','failed','cancelled'].includes(rec.status)) {
@@ -441,7 +441,8 @@ function protectNative(rec: NativeOutbox): NativeOutbox {
       (next.evidence.verification_provenance === 'aos_verified' && !hasAuthoritativeTestVerification(next.evidence, next.tested_tree_sha256)))) {
     next.evidence.verification_provenance = 'legacy_worker_reported';
   }
-  if (['active','publishing'].includes(next.status) ||
+  if ((restored && !['completed','cancelled'].includes(next.status)) ||
+      ['active','publishing'].includes(next.status) ||
       (!next.reconciliation_required && next.workbench_publish_op_id && !next.pr_url && next.status !== 'completed')) {
     next.v8_recovery = { priorStatus: next.status, externalChecks: 'required' };
     next.reconciliation_required = true;
@@ -743,7 +744,7 @@ export function reconcileV8ProjectStore(kind: V8ProjectStoreKind, path: string, 
   if (kind === 'desktop') {
     return lockedDesktop(path, raw => {
       const state = JSON.parse(raw.toString('utf8'));
-      if (state.v8_upgrade?.version !== 1 || !Array.isArray(state.outbox)) invalid('Complete the desktop upgrade first.');
+      if ((state.v8_upgrade?.version !== 1 && state.v9_upgrade?.targetVersion !== '9.0.0') || !Array.isArray(state.outbox)) invalid('Complete the desktop upgrade first.');
       const rows = state.outbox.filter((r: NativeOutbox) => r.operation_id === observed.operationId);
       if (rows.length !== 1) invalid('Missing or ambiguous operation.');
       const updated = reconcileNative(rows[0], observed);
@@ -772,3 +773,8 @@ export function reconcileV8ProjectStore(kind: V8ProjectStoreKind, path: string, 
     return { status: updated.status, revision: updated.assignment_revision };
   } finally { db.close(); }
 }
+
+/** @internal Shared by the offline v8 and v9 migration adapters. */
+export const desktopRecoveryGuards = Object.freeze({
+  assertSafeLocalFilePath, writeExclusive, validateSnapshot, protectNative, classifyOutboxProvenance,
+});

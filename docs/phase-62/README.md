@@ -37,7 +37,7 @@ Locked `docs/phase-38/` through `docs/phase-42/` and parallel Draft PRs `#647` &
 - `62.0.1` (`sprint/62.0.1-dual-domain-fleet-proof`): Clean-machine Track A (Software Fleet) + Track B (Non-Code Printed Shipping Boxes Peer-to-Peer + Debate Fleet) producing complete and recipient-redacted `Delivery Record v1.1` envelopes verified offline across TypeScript, zero-dep Python, Go, Rust, and air-gapped `/verify/` alongside explicit refusal/tamper gates.
 - `62.0.2` (`sprint/62.0.2-matched-trials-and-v9-upgrade`): `v9-matched-trials.ts` (hash-pinned 20-trial `v8.0.0` vs `v9.0.0` evaluator with strict shared vs fleet-only separation) + `v9-upgrade-reconciliation.ts` (direct and sequential `v8.0.0`/`v8.6.0 → v9.0.0` Desktop JSON/CAS & SQLite WAL `v3`/`v4`/`v5` upgrade, fault-injected rollback, paused actor preservation, and §7.2 post-snapshot commit/lost-ack/revoked-operator/ambiguous-timeout/dual-recovery safety).
 - `62.0.3` (`sprint/62.0.3-proof-pack-v3-and-cdp`): `v9-proof-catalog.ts` (independent SHA-256 pins for `v9-*` witnesses & all 3 `connect-src 'none'` offline replays), Desktop/Hosted Proof Pack v3 routes, strict-CSP `/proof-pack/#v9-proof-pack-v3` hub, and real Chrome CDP `1440×900` & `390×844` verifier wired into `verify-phase62` at the front of `verify-all`.
-- `62.0.4` (`sprint/62.0.4-review-remediation`): Multi-round independent Astra audit, consolidated remediation PR, and separately authorized `v9.0.0` flagship major release.
+- `62.0.4` (`sprint/62.0.4-review-remediation`): [Independent review and fixes](sprint-62.0.4.md) for the Desktop recovery paths and both proof runs. A v9 release requires separate authorization.
 
 ---
 

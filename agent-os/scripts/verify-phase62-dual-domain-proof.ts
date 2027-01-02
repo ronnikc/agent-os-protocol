@@ -190,7 +190,10 @@ async function main(): Promise<void> {
     // 4. Negative & Mutation Refusal Suite (1-byte tamper, unknown signer, forged vote, stale check)
     // 4a. 1-byte tamper on Track A
     const tamperedA = structuredClone(trackA.completeEnvelope);
-    tamperedA.record.local_compositor_provenance!.draft_attempts += 1;
+    assert.equal(trackA.completeEnvelope.record.local_compositor_provenance, undefined);
+    assert.equal(trackB.completeEnvelope.record.local_compositor_provenance, undefined);
+    assert.equal(trackA.swappedFileRefusedCode, 'SNAPSHOT_ARTIFACT_MISMATCH');
+    tamperedA.record.actor_migrations![0]!.checkpoint_generation += 1;
     const tamARes = verifyDeliveryRecordCrossOrgJson(JSON.stringify(tamperedA), { trustedPublicKeys: [pubPem], now });
     assert.equal(tamARes.overall_acceptable, false);
     assert.equal(tamARes.verdicts.integrity, 'tampered');

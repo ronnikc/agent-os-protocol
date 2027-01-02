@@ -259,6 +259,9 @@ async function main(): Promise<void> {
   const nonCodeRaw = readFileSync(nonCodePath, 'utf8');
   const redactedRaw = readFileSync(redactedPath, 'utf8');
   assert.equal(JSON.parse(softRaw).record.changes.pr_url, null);
+  for (const raw of [softRaw, nonCodeRaw, redactedRaw]) {
+    assert.equal(JSON.parse(raw).record.local_compositor_provenance, undefined, 'No model enrollment in a scripted run');
+  }
   assert.equal(redactedRaw.includes('baltic-boxes-rev2.txt'), false);
   for (const raw of [softRaw, nonCodeRaw, redactedRaw]) {
     assert.equal(/PRIVATE KEY|C:\\Users|AppData/i.test(raw), false, 'Witness file must leak zero keys or host paths');
@@ -580,7 +583,7 @@ async function main(): Promise<void> {
           overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
           inlineStyles: document.querySelectorAll('[style]').length,
           csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') || '',
-          stepped: Boolean(btn && document.getElementById('fleet-replay-root')?.children.length),
+          stepped: Boolean(btn && document.querySelector('[data-testid="fhr-live-status"]')?.textContent.trim().startsWith('Frame 4 of ')),
         };
       })()`);
       assert.equal(fhrCheck.overflow, 0, `${vp.name} fleet-handoff-replay overflow=${fhrCheck.overflow}px`);

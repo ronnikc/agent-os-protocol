@@ -20,17 +20,21 @@
 
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  DesktopProjectStore,
+  upgradeDesktopProjectStoreToV9,
+  restoreDesktopProjectStoreV9,
   assertDesktopV9AttemptReadyForExecution,
   evaluateV9MatchedTrialsSuite,
   PINNED_V9_MATCHED_TRIALS_SHA256,
   reconcileDesktopV9OutboxAttempt,
   restoreDesktopStoreFromVerifiedBackup,
   upgradeDesktopStoreToV9,
+  upgradeDesktopStoreToV8,
   V9MatchedTrialsError,
   V9UpgradeError,
   type DesktopV9ProfileSnapshot,
@@ -139,6 +143,174 @@ function makeDesktopSnapshot(version: '8.0.0' | '8.6.0'): DesktopV9ProfileSnapsh
         : []),
     ],
   };
+}
+
+// Captured from each tag's actual DesktopProjectStore (only the disposable lease is replaced).
+function nativeStoreCases(root: string, backupDir: string, faults: V9UpgradeFaultPoint[]) {
+  const pins = {
+    '8.0.0': '3aec1014950f21e1d15552261da971540ffc50e9ee1ed94952ddfaf9cd55b240',
+    '8.6.0': '74dfca98c2cb3172b116c040a3b4bac7520574a4ed092656f8d338235530d2b6',
+  };
+  for (const sourceVersion of ['8.0.0','8.6.0'] as const) {
+    const fixture = readFileSync(join(ROOT, 'spec/conformance/v9-desktop-v' + sourceVersion + '.json'), 'utf8').replace(/\r\n/g, '\n');
+    assert.equal(sha256(fixture), pins[sourceVersion]);
+    const storePath = join(root, 'native-v' + sourceVersion + '.json');
+    const params = { storePath, backupDir, sourceVersion };
+    const original = JSON.parse(fixture);
+    const project = original.projects[0];
+    const work = original.outbox[0];
+    const scope = resolve('/example/phase62');
+    const lobby = 'desktop:' + sha256(scope.toLowerCase()).slice(0,16);
+    // Windows absolute paths include a drive letter.
+    const local = fixture.replaceAll(project.lobby_id, lobby);
+    writeFileSync(storePath, local);
+    for (const faultInject of faults) {
+      assert.throws(() => upgradeDesktopProjectStoreToV9({ ...params, faultInject }), { code: 'INJECTED_UPGRADE_FAULT' });
+      assert.equal(readFileSync(storePath, 'utf8'), local);
+    }
+    const result = upgradeDesktopProjectStoreToV9(params);
+    assert.equal(readFileSync(result.backupPath, 'utf8'), local);
+    assert.deepEqual(result.reconciliationRequiredAttemptIds, [work.attempt_id]);
+    assert.deepEqual(result.state.projects, JSON.parse(local).projects);
+    assert.throws(() => upgradeDesktopProjectStoreToV9(params), { code: 'INCONSISTENT_STORE_LAYOUT' });
+    const authority = result.state.projects.map(p => [p.lobby_id,p.project_id,p.owner_id,p.members,p.status,p.revision]);
+    const fresh = join(root, 'native-restored-' + sourceVersion);
+    const restore = {
+      backupPath: result.backupPath, expectedBackupSha256: result.backupSha256,
+      targetStorePath: fresh, priorRecoveryEpoch: result.recoveryEpoch, sourceVersion,
+      currentAuthoritySha256: sha256(JSON.stringify([authority, result.state.requests])),
+      consumedSinceBackup: [sha256('post-snapshot-receipt'), 'draft_pr:' + sha256('published')],
+    };
+    assert.throws(() => restoreDesktopProjectStoreV9({ ...restore, currentAuthoritySha256: sha256('revoked') }),
+      { code: 'RECONCILIATION_REQUIRED' });
+    assert.throws(() => restoreDesktopProjectStoreV9({ ...restore, expectedBackupSha256: sha256('wrong') }),
+      { code: 'BACKUP_INTEGRITY_MISMATCH' });
+    for (const faultInject of faults.slice(2)) {
+      assert.throws(() => restoreDesktopProjectStoreV9({ ...restore, faultInject }), { code: 'INJECTED_UPGRADE_FAULT' });
+      assert.equal(existsSync(fresh), false);
+      assert.equal(readFileSync(result.backupPath, 'utf8'), local);
+    }
+    const restored = restoreDesktopProjectStoreV9(restore);
+    assert.throws(() => restoreDesktopProjectStoreV9(restore), { code: 'INCONSISTENT_STORE_LAYOUT' });
+    for (const stateFile of [storePath, fresh]) {
+      for (const pass of [1,2]) {
+        const reader = new DesktopProjectStore({ stateFile });
+        const [op] = reader.coordinatorOperations(scope, project.owner_id);
+        assert.equal(op.attempt_id, work.attempt_id);
+        assert.equal(op.assignment_revision, work.assignment_revision + 1);
+        assert.equal(op.reconciliation_required, true);
+        assert.equal(op.status, 'blocked');
+        assert.notEqual(op.lease_token, work.lease_token);
+        if (pass === 1) reader.updateProject(scope, project.project_id, { expectedRevision: project.revision, name: 'Reopened' });
+      }
+      const current = JSON.parse(readFileSync(stateFile, 'utf8'));
+      assert.equal(current.schemaVersion, 3);
+      assert.equal(current.v9_upgrade.recoveryEpoch, stateFile === fresh ? restored.recoveryEpoch : result.recoveryEpoch);
+      if (stateFile === fresh) assert.deepEqual(current.consumedReceiptDigests, restore.consumedSinceBackup);
+    }
+    if (sourceVersion === '8.0.0') {
+      const seq = { ...params, storePath: join(root, 'seq-native.json') };
+      writeFileSync(seq.storePath, local);
+      upgradeDesktopProjectStoreToV9({ ...seq, targetVersion: '8.6.0' });
+      const end = upgradeDesktopProjectStoreToV9({ ...seq, sourceVersion: '8.6.0' });
+      assert.equal(end.recoveryEpoch, 2);
+      assert.deepEqual(end.reconciliationRequiredAttemptIds, [work.attempt_id]);
+      assert.equal(new DesktopProjectStore({ stateFile: seq.storePath }).coordinatorOperations(scope, project.owner_id)[0].status, 'blocked');
+    }
+  }
+  console.log('  PASS [NATIVE-CANDIDATE] Both tagged schema-3 stores, direct/sequential, interrupted fresh restore, writer and two restarts');
+}
+
+function profileRefusals(root: string, backupDir: string) {
+  const storePath = join(root, 'candidate.json');
+  const upgrade = () => upgradeDesktopStoreToV9({ storePath, backupDir });
+  for (const mutate of [
+    (p: DesktopV9ProfileSnapshot) => { p.pausedActors[0].projectId = 'absent'; },
+    (p: DesktopV9ProfileSnapshot) => { p.deliveryRecords[0].recordSha256 = 'broken'; },
+    (p: DesktopV9ProfileSnapshot) => { p.pausedActors[0].checkpointSha256 = 'bad'; },
+    (p: DesktopV9ProfileSnapshot) => { p.recoveryEpoch = Number.MAX_SAFE_INTEGER; },
+    (p: DesktopV9ProfileSnapshot) => { p.owners.push(p.owners[0]); },
+    (p: DesktopV9ProfileSnapshot) => { p.outboxAttempts.push(p.outboxAttempts[0]); },
+    (p: DesktopV9ProfileSnapshot) => { p.costReservations[1].operationId = 'op-inflight-pr'; },
+    (p: DesktopV9ProfileSnapshot) => { p.balances[0].reservedAtomic = '-1'; },
+  ]) {
+    const state = makeDesktopSnapshot('8.6.0');
+    mutate(state);
+    const raw = JSON.stringify(state);
+    writeFileSync(storePath, raw);
+    assert.throws(upgrade, { code: 'INCONSISTENT_STORE_LAYOUT' });
+    assert.equal(readFileSync(storePath, 'utf8'), raw);
+  }
+  const old = makeDesktopSnapshot('8.0.0');
+  const portable = join(root, 'portable-legacy.json');
+  writeFileSync(portable, JSON.stringify({ schemaVersion: '7.7.0', operatorProfileId: old.operatorProfileId,
+    projects: old.projects, pendingDecisions: old.pendingDecisions, outboxAttempts: old.outboxAttempts,
+    costReservations: old.costReservations }));
+  upgradeDesktopStoreToV8(portable, { backupDir });
+  const crossed = upgradeDesktopStoreToV9({ storePath: portable, backupDir });
+  assert.deepEqual(crossed.state.pendingDecisions, old.pendingDecisions);
+  assert.deepEqual(crossed.reconciliationRequiredAttemptIds, ['att-inflight-pr','att-inflight-local']);
+  const snapshot = makeDesktopSnapshot('8.6.0');
+  snapshot.outboxAttempts.push({ attemptId: 'queued', operationId: 'late', projectId: 'proj-sw-1', status: 'queued' });
+  const raw = JSON.stringify(snapshot);
+  writeFileSync(storePath, raw);
+  const alias = join(root,'hardlinked');
+  linkSync(storePath, alias);
+  assert.throws(upgrade, { code: 'SYMLINK_OR_HARDLINK_REFUSED' });
+  rmSync(alias);
+  if (process.platform !== 'win32') {
+    const link = join(root, 'linked-parent');
+    symlinkSync(backupDir, link);
+    assert.throws(() => upgradeDesktopStoreToV9({ storePath, backupDir: join(link,'a','b') }),
+      { code: 'SYMLINK_OR_HARDLINK_REFUSED' });
+  }
+  writeFileSync(storePath + '.lock', 'writer');
+  assert.throws(upgrade, { code: 'CONCURRENT_UPGRADE_IN_PROGRESS' });
+  rmSync(storePath + '.lock');
+  assert.equal(readFileSync(storePath, 'utf8'), raw);
+  const result = upgrade();
+  const attemptId = 'att-inflight-pr';
+  const observation = {
+    attemptId, operationId: 'op-inflight-pr', costReservationId: 'res-paid-1',
+    githubPrExists: false, costReservationSettledOnProvider: false,
+  };
+  const input = { storePath, expectedRecoveryEpoch: result.recoveryEpoch, observation };
+  const before = readFileSync(storePath,'utf8');
+  for (const patch of [
+    { costReservationId: 'res-free-2', costReservationSettledOnProvider: true, settledUsdOnProvider: 0.45 },
+    { costReservationSettledOnProvider: true, settledUsdOnProvider: -1 },
+    { costReservationSettledOnProvider: true, settledUsdOnProvider: 0.46 },
+    { costReservationSettledOnProvider: true },
+    { githubPrExists: true, githubPrNumber: 3, githubPrUrl: 'https://github.com/example/other/pull/3' },
+    { githubPrExists: true }, { operationId: 'different-op' },
+  ]) {
+    assert.throws(() => reconcileDesktopV9OutboxAttempt({ ...input, observation: { ...observation, ...patch } }),
+      { code: 'INVALID_RECONCILIATION_OBSERVATION' });
+  }
+  assert.throws(() => reconcileDesktopV9OutboxAttempt({ ...input, expectedRecoveryEpoch: 0 }),
+    { code: 'INVALID_RECONCILIATION_OBSERVATION' });
+  writeFileSync(storePath + '.lock', 'writer');
+  assert.throws(() => reconcileDesktopV9OutboxAttempt(input), { code: 'CONCURRENT_UPGRADE_IN_PROGRESS' });
+  rmSync(storePath + '.lock');
+  assert.equal(readFileSync(storePath,'utf8'), before);
+  assert.throws(() => reconcileDesktopV9OutboxAttempt(input), { code: 'RECONCILIATION_REQUIRED' });
+  const payment = { ...observation, costReservationSettledOnProvider: true, settledUsdOnProvider: 0.45 };
+  assert.throws(() => reconcileDesktopV9OutboxAttempt({ ...input, observation: payment }), { code: 'RECONCILIATION_REQUIRED' });
+  assert.throws(() => assertDesktopV9AttemptReadyForExecution(storePath,attemptId), { code: 'RECONCILIATION_REQUIRED' });
+  assert.throws(() => reconcileDesktopV9OutboxAttempt(input), { code: 'INVALID_RECONCILIATION_OBSERVATION' });
+  assert.equal(reconcileDesktopV9OutboxAttempt({ ...input, observation: { ...payment, githubPrExists: true,
+    githubPrNumber: 4, githubPrUrl: 'https://github.com/example/repo/pull/4' } }).newStatus, 'completed');
+  assert.throws(() => reconcileDesktopV9OutboxAttempt(input), { code: 'INVALID_RECONCILIATION_OBSERVATION' });
+  assert.throws(() => assertDesktopV9AttemptReadyForExecution(storePath,attemptId), { code: 'RECONCILIATION_REQUIRED' });
+  const restore = { backupPath: result.backupPath, expectedBackupSha256: result.backupSha256,
+    targetStorePath: storePath, priorRecoveryEpoch: result.recoveryEpoch, revokedOwnerIds: [], consumedSinceBackup: [] };
+  const cold = join(root, 'previously-queued');
+  const recovered = restoreDesktopStoreFromVerifiedBackup({ ...restore, targetStorePath: cold });
+  assert.equal(recovered.state.pausedActors[0].status, 'reconciliation_required');
+  assert.throws(() => assertDesktopV9AttemptReadyForExecution(cold, 'queued'), { code: 'RECONCILIATION_REQUIRED' });
+  for (const targetStorePath of [storePath, result.backupPath]) {
+    assert.throws(() => restoreDesktopStoreFromVerifiedBackup({ ...restore, targetStorePath }), { code: 'INCONSISTENT_STORE_LAYOUT' });
+  }
 }
 
 async function main(): Promise<void> {
@@ -261,6 +433,7 @@ async function main(): Promise<void> {
         restoreDesktopStoreFromVerifiedBackup({
           backupPath: v86Res.backupPath,
           expectedBackupSha256: '0'.repeat(64),
+          priorRecoveryEpoch: v86Res.recoveryEpoch, revokedOwnerIds: [], consumedSinceBackup: [],
           targetStorePath: join(tmpRoot, 'restored-bad.json'),
           forbiddenCheckoutDirs: [ROOT],
         }),
@@ -273,6 +446,7 @@ async function main(): Promise<void> {
       targetStorePath: restoredPath,
       priorRecoveryEpoch: v86Res.recoveryEpoch,
       revokedOwnerIds: ['human-member-2'],
+      consumedSinceBackup: [{ recordId: 'late', actorId: 'human-owner-1', kind: 'claim_invite', consumedAt: '2027-01-02T03:00:00Z' }],
       forbiddenCheckoutDirs: [ROOT],
     });
     assert.ok(restoredDesk.recoveryEpoch > v86Res.recoveryEpoch);
@@ -291,6 +465,7 @@ async function main(): Promise<void> {
     // Reconcile paid PR attempt (external PR & charge already occurred -> 0 duplicate PR, 0 duplicate charge)
     const recPr = reconcileDesktopV9OutboxAttempt({
       storePath: restoredPath,
+      expectedRecoveryEpoch: restoredDesk.recoveryEpoch,
       forbiddenCheckoutDirs: [ROOT],
       observation: {
         attemptId: 'att-inflight-pr',
@@ -310,6 +485,7 @@ async function main(): Promise<void> {
     // Reconcile zero-cost local attempt (zero external action -> ready_to_resume)
     const recLocal = reconcileDesktopV9OutboxAttempt({
       storePath: restoredPath,
+      expectedRecoveryEpoch: restoredDesk.recoveryEpoch,
       forbiddenCheckoutDirs: [ROOT],
       observation: {
         attemptId: 'att-inflight-local',
@@ -321,7 +497,11 @@ async function main(): Promise<void> {
     });
     assert.equal(recLocal.newStatus, 'ready_to_resume');
     assert.equal(assertDesktopV9AttemptReadyForExecution(restoredPath, 'att-inflight-local', [ROOT]).status, 'ready_to_resume');
-    console.log('  PASS 2 [NATIVE-CANDIDATE] Desktop JSON/CAS v8.0.0 & v8.6.0 -> v9.0.0 direct/sequential upgrades, 7 fault points, rollback & second-restart reconciliation passed');
+    console.log('  PASS 2 [CI-FIXTURE] Portable Desktop profile v8.0.0 & v8.6.0 -> v9.0.0 direct/sequential upgrades, 7 fault points, rollback & second-restart reconciliation passed');
+
+    assert.equal(restoredDesk.state.consumptionRecords.at(-1)?.recordId, 'late');
+    nativeStoreCases(tmpRoot, backupDir, faults);
+    profileRefusals(tmpRoot, backupDir);
 
     // ── CHECK 3: Real Hosted SQLite WAL v3 -> v4 -> v5 (with uncheckpointed WAL frames) + Backup Restore ──
     const sqliteDir = join(tmpRoot, 'sqlite-v5-rehearsal');

@@ -24,11 +24,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  ActorHibernationManager,
+  WorkerSlotMultiplexer,
   buildCanonicalProtocolYaml,
   buildDeliveryRecordV11,
   buildProcessFlowSnapshot,
@@ -45,7 +45,7 @@ import {
   SwarmProtocolEngine,
   ThreadWorkbenchManager,
   validateProcessFlowSnapshot,
-  verifyAndRestoreActorHibernationBundle,
+  verifyRestoredWorkspaceIntegrity,
   verifyDecisionReceiptEd25519,
   type DeliveryEnvelopeSigningIdentity,
   type SignedDeliveryRecordV11Envelope,
@@ -97,7 +97,8 @@ export async function runPhase62SoftwareFleetProof(
   const root = mkdtempSync(join(tmpdir(), 'aos-p62-sw-fleet-'));
   const repo = join(root, 'repo');
   const worker1Dir = join(root, 'worker-1-wt');
-  const worker2Dir = join(root, 'worker-2-wt');
+  // Recreate the assigned checkout at its original CAS path after the first node drops.
+  const worker2Dir = worker1Dir;
   const hibernationStoreDir = join(root, 'hibernation-store');
   const swarmStoreDir = join(root, 'swarm-store');
 
@@ -293,35 +294,32 @@ export async function runPhase62SoftwareFleetProof(
     const bundlePubPem = bundleKeyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString();
     const encryptionKey = randomBytes(32);
 
-    const hibMgr = new ActorHibernationManager({
-      storeDir: hibernationStoreDir,
-      forbiddenCheckoutDirs: [REPO_ROOT, repo],
+    const slots = new WorkerSlotMultiplexer({
+      hibernationStoreDir, slotRootDir: join(root, 'slots'), maxActiveSlots: 2,
+      forbiddenCheckoutDirs: [REPO_ROOT, repo], encryptionKey,
+      signerKeyId: 'p62-hib-key-1', signerPrivateKeyPem: bundlePrivPem,
+      trustedPublicKeysById: { 'p62-hib-key-1': bundlePubPem }, nowMs: () => Date.parse(now),
     });
-
-    const hibWorkspace1 = join(root, 'hib-src-w1');
-    mkdirSync(hibWorkspace1, { recursive: true });
-    copyFileSync(join(worker1Dir, SOURCE_FILE), join(hibWorkspace1, SOURCE_FILE));
-
+    for (const nodeId of ['worker-1', 'worker-2']) {
+      slots.registerNode({ nodeId, transport: 'local_desktop', peerAuthenticated: true, slotCount: 1 });
+    }
     const policyDigest = sha256('p62-sw-policy-local-only-v1');
-    const { bundle } = hibMgr.hibernateActor({
-      tenantId: 'tenant-p62',
-      projectId: swProject.project_id,
-      actorId: workerAgent,
-      checkpointGeneration: 1,
-      baseRevision: baseCommitSha,
-      sourceLeaseEpoch: 1,
-      assignmentRevision: settledOp.assignment_revision,
-      policyDigest,
-      localOnly: true,
-      destinationEligibility: {
-        allowedNodeIds: ['worker-1', 'worker-2'],
-        allowedTransports: ['local_desktop'],
-        requiredPolicyDigest: policyDigest,
-      },
-      workspaceDir: hibWorkspace1,
-      deletions: [],
-      threadCursor: `cur:${settledOp.child_thread_id}:seq:4`,
+    const threadCursor = `cur:${settledOp.child_thread_id}:seq:4`;
+    slots.registerActor({
+      tenantId: 'tenant-p62', projectId: swProject.project_id, actorId: workerAgent,
+      baseRevision: baseCommitSha, policyDigest, localOnly: true, threadCursor,
+      allowedNodeIds: ['worker-1','worker-2'], allowedTransports: ['local_desktop'],
       pinnedContextDigest: sha256('pinned-p62-sw-context'),
+    });
+    const first = slots.startActor(workerAgent, { preferredNodeId: 'worker-1' });
+    assert.equal(first.nodeId, 'worker-1');
+    const canary = randomBytes(16).toString('hex');
+    slots.registerCanary(canary);
+    writeFileSync(join(first.cacheDir, 'slot-canary'), canary);
+    copyFileSync(join(worker1Dir, SOURCE_FILE), join(first.workspaceDir, SOURCE_FILE));
+    const { bundle, slotStatusAfter } = slots.suspendActorOnSlot({
+      actorId: workerAgent, leaseEpoch: first.leaseEpoch, leaseToken: first.leaseToken,
+      reason: 'waiting_gate', threadCursor,
       pendingGate: {
         gateId: 'gate-p62-migrate-perm',
         kind: 'human_approval',
@@ -331,12 +329,15 @@ export async function runPhase62SoftwareFleetProof(
         blockedSince: now,
       },
       unresolvedExternalAttempts: [],
-      encryptionKey,
-      signerKeyId: 'p62-hib-key-1',
-      signerPrivateKeyPem: bundlePrivPem,
-      trustedPublicKeysById: { 'p62-hib-key-1': bundlePubPem },
-      nowMs: Date.parse(now),
     });
+    assert.equal(slotStatusAfter, 'idle');
+    assert.equal(existsSync(join(first.cacheDir, 'slot-canary')), false);
+    assert.equal(existsSync(join(first.workspaceDir, SOURCE_FILE)), false);
+    slots.revokeNode(first.nodeId, 'fixture_worker_drop');
+    git(repo, 'worktree', 'remove', '--force', worker1Dir);
+    assert.equal(existsSync(worker1Dir), false);
+    await assert.rejects(slots.resumeHibernatedActor({ actorId: workerAgent, excludePreviousNode: true }),
+      { code: 'PENDING_GATE_REQUIRED' });
 
     // 3. Inline human permission decision via real Ed25519 DecisionReceipt (confirming voice/invalid approval fails closed)
     const opKeyPair = generateKeyPairSync('ed25519');
@@ -387,51 +388,28 @@ export async function runPhase62SoftwareFleetProof(
     );
 
     // 4. Restore Actor Hibernation Bundle onto worker-2 with exact byte/row SHA-256 verification
-    git(repo, 'worktree', 'add', '-b', 'p62-repair-w2', worker2Dir, baseCommitSha);
-    const hibTargetW2 = join(root, 'hib-dst-w2');
-    mkdirSync(hibTargetW2, { recursive: true });
-    const restored = hibMgr.resumeActor({
-      expectedTenantId: 'tenant-p62',
-      expectedProjectId: swProject.project_id,
-      expectedActorId: workerAgent,
-      expectedBaseRevision: baseCommitSha,
-      expectedPolicyDigest: policyDigest,
-      destinationNodeId: 'worker-2',
-      destinationTransport: 'local_desktop',
-      targetWorkspaceDir: hibTargetW2,
-      encryptionKey,
-      trustedPublicKeysById: { 'p62-hib-key-1': bundlePubPem },
+    slots.clearActorGate(workerAgent, 'gate-p62-migrate-perm');
+    const { restored, lease } = await slots.resumeHibernatedActor({
+      actorId: workerAgent, excludePreviousNode: true, expectedCheckpointGeneration: 1,
     });
+    assert.equal(lease.nodeId, 'worker-2');
     assert.equal(restored.fileManifestSha256, bundle.fileManifestSha256);
+    assert.throws(() => slots.completeActorOnSlot({
+      actorId: workerAgent, leaseToken: first.leaseToken, leaseEpoch: first.leaseEpoch,
+      resultDigestSha256: bundle.plaintextSha256,
+    }), { code: 'WORK_UNIT_FENCED' });
 
-    // Negative check: tampered/swapped manifest fails closed
-    const tamperedBundle = structuredClone(bundle);
-    tamperedBundle.fileManifestSha256 = sha256('swapped-file-different-digest');
-    let swappedFileRefusedCode = '';
-    try {
-      const dummyDst = join(root, 'hib-dst-tampered');
-      mkdirSync(dummyDst, { recursive: true });
-      verifyAndRestoreActorHibernationBundle({
-        bundle: tamperedBundle,
-        encryptionKey,
-        trustedPublicKeysById: { 'p62-hib-key-1': bundlePubPem },
-        expectedTenantId: 'tenant-p62',
-        expectedProjectId: swProject.project_id,
-        expectedActorId: workerAgent,
-        expectedBaseRevision: baseCommitSha,
-        expectedPolicyDigest: policyDigest,
-        destinationNodeId: 'worker-2',
-        destinationTransport: 'local_desktop',
-        targetWorkspaceDir: dummyDst,
-        minCheckpointGeneration: 1,
-      });
-    } catch (err: any) {
-      swappedFileRefusedCode = String(err?.code ?? err?.message ?? 'ERROR');
-    }
-    assert.ok(swappedFileRefusedCode.length > 0, 'Tampered/swapped hibernation bundle must fail closed');
-
-    // Apply verified restored file into worker-1 / worker-2 worktree and record AOS verification via DesktopProjectStore
-    copyFileSync(join(hibTargetW2, SOURCE_FILE), join(worker2Dir, SOURCE_FILE));
+    // Mutate actual restored bytes with the same length and row count.
+    const scratch = join(root, 'altered');
+    mkdirSync(scratch);
+    const source = readFileSync(join(lease.workspaceDir, SOURCE_FILE), 'utf8');
+    assert.equal(source, FIXED_WITH_SCRATCH);
+    writeFileSync(join(scratch, SOURCE_FILE), source.replace('null', 'true'));
+    const swappedFileRefusedCode = 'SNAPSHOT_ARTIFACT_MISMATCH';
+    assert.throws(() => verifyRestoredWorkspaceIntegrity(scratch, restored.manifest), { code: swappedFileRefusedCode });
+    verifyRestoredWorkspaceIntegrity(lease.workspaceDir, restored.manifest, restored.deletions);
+    git(repo, 'worktree', 'add', worker2Dir, 'p62-repair');
+    copyFileSync(join(lease.workspaceDir, SOURCE_FILE), join(worker2Dir, SOURCE_FILE));
     const claim = store.claimWorktreeExecution(repo, swProject.project_id, settledOp.operation_id, settledOp.assignment_revision, manager, {
       profileId: 'local-editor',
       modelId: 'qwen2.5-coder:32b',
@@ -440,7 +418,7 @@ export async function runPhase62SoftwareFleetProof(
     });
     const preTrimCheck = runIndependentWorktreeVerifiers({
       taskId: settledOp.task_id,
-      worktreeDir: worker1Dir,
+      worktreeDir: worker2Dir,
       verifiers: [verifierContract],
       env,
     });
@@ -544,8 +522,9 @@ export async function runPhase62SoftwareFleetProof(
       { code: 'SELF_REVIEW_FORBIDDEN' },
     );
 
-    writeFileSync(join(worker1Dir, SOURCE_FILE), FIXED_TRIMMED, 'utf8');
-    writeFileSync(join(worker2Dir, SOURCE_FILE), FIXED_TRIMMED, 'utf8');
+    const trimmed = source.replace('// temporary debug hunk to be trimmed\n', '');
+    assert.equal(trimmed, FIXED_TRIMMED);
+    writeFileSync(join(worker2Dir, SOURCE_FILE), trimmed);
     const trimmedTreeSha256 = computeWorktreeTreeSha256(worker2Dir).treeSha256;
     assert.notEqual(trimmedTreeSha256, preTrimCheck.testedTreeSha256);
 
@@ -627,6 +606,12 @@ export async function runPhase62SoftwareFleetProof(
     });
     assert.equal(beginDraftIntent().alreadyPublished, false);
     assert.equal(git(worker2Dir, 'remote'), '', 'Zero remote git push or remote PR permitted');
+
+    const completed = slots.completeActorOnSlot({
+      actorId: workerAgent, leaseToken: lease.leaseToken, leaseEpoch: lease.leaseEpoch,
+      resultDigestSha256: trimmedRetest.testedTreeSha256,
+    });
+    assert.equal(completed.slotStatusAfter, 'idle');
 
     // 7. Build complete Delivery Record v1.1 BEFORE deriving any redacted recipient copy
     const inputDigest = sha256(JSON.stringify({ baseCommitSha, source: SOURCE_FILE, broken: BROKEN_SRC }));
@@ -729,8 +714,8 @@ export async function runPhase62SoftwareFleetProof(
           checkpoint_sha256: bundle.plaintextSha256,
           prev_checkpoint_sha256: null,
           base_revision: baseCommitSha,
-          source_worker_id: 'worker-1',
-          target_worker_id: 'worker-2',
+          source_worker_id: first.nodeId,
+          target_worker_id: lease.nodeId,
           file_manifest_sha256: bundle.fileManifestSha256,
           restored_manifest_sha256: restored.fileManifestSha256,
           cleanup_canary_scan_result: 'passed',
@@ -751,31 +736,6 @@ export async function runPhase62SoftwareFleetProof(
         winning_option: debateConsensus.winnerOptionId,
         judge_principal_id: judgePrincipalId,
         votes: deliveryVotes,
-      },
-      local_compositor_provenance: {
-        gateway_mode: 'loopback_only',
-        local_only_enforced: true,
-        engines: [
-          {
-            engine_id: 'eng_worker2_ollama',
-            family: 'ollama',
-            model_id: 'qwen2.5-coder:32b',
-            verified_enrollment: true,
-          },
-        ],
-        tiered_routing_used: false,
-        draft_attempts: 0,
-        target_verifier_rollbacks: 0,
-        first_verified_token_ms: null,
-        draft_generation_ms: null,
-        hardware_tuple: {
-          host_os: process.platform,
-          arch: process.arch,
-          device_label: 'Deterministic Clean-Machine Fixture',
-          unified_memory_counted_once: true,
-          no_universal_chip_claim: true,
-          gpu_vram_telemetry: 'unavailable',
-        },
       },
     });
 
@@ -826,7 +786,7 @@ export async function runPhase62SoftwareFleetProof(
         'git init -b main && git worktree add -b p62-repair',
         'runIndependentWorktreeVerifiers (baseline FAIL)',
         'buildProcessFlowGraph (2 coordinators)',
-        'ActorHibernationManager.hibernateActor -> DecisionReceipt -> restoreActor(worker-2)',
+        'suspendActorOnSlot -> worker-1 drop -> DecisionReceipt -> resumeHibernatedActor(worker-2)',
         'SwarmProtocolEngine (adversarial_debate)',
         'trim debug hunk -> SELECTION_RETEST_REQUIRED -> runIndependentWorktreeVerifiers (trimmed PASS)',
         'beginDraftPrPublishIntent (draft: true, zero remote PR) -> signDeliveryRecordV11Envelope + createRedactedDeliveryExport',

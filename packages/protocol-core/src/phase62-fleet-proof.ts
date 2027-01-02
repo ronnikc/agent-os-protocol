@@ -385,14 +385,14 @@ export function runPhase62NonCodeFleetProof(
     now,
   });
 
-  // Step 2: Change ONE supplier freight charge (Baltic freight $260 -> $860; total $4,360 -> $4,960; deadline 14 -> 21 days)
+  // Step 2: Change ONE supplier freight charge (Baltic freight $260 -> $860; total $4,360 -> $4,960; deadline stays 14 days)
   const balticFreightRevised: ApprovedSupplierSourceInput = {
     ...balticInitial,
     documentFilename: 'baltic-boxes-rev2.txt',
     documentRevision: 'rev2',
     shippingUsd: 860,
-    leadTimeDays: 21,
-    rawDocumentText: 'Baltic Corrugated Quote rev2: 100 units @ $41 + $860 freight = $4960, 21 days, 18m warranty.',
+    leadTimeDays: 14,
+    rawDocumentText: 'Baltic Corrugated Quote rev2: 100 units @ $41 + $860 freight = $4960, 14 days, 18m warranty.',
   };
   const updated = applySupplierSourceUpdate(initialReviewed, balticFreightRevised, now);
 
@@ -530,7 +530,7 @@ export function runPhase62NonCodeFleetProof(
       worker,
       reviewer,
       execution_location: 'desktop_local',
-      decision_receipt_digests: [sha256Hex(`review:${finalState.comparisonId}:${finalState.deliverableSha256}`)],
+      decision_receipt_digests: [],
     },
     changes: {
       base_sha: initialReviewed.deliverableSha256,
@@ -576,31 +576,6 @@ export function runPhase62NonCodeFleetProof(
       winning_option: debateResult.winnerOptionId,
       judge_principal_id: debateResult.judgePrincipalId,
       votes: debateResult.votes,
-    },
-    local_compositor_provenance: {
-      gateway_mode: 'loopback_only',
-      local_only_enforced: true,
-      engines: [
-        {
-          engine_id: 'eng_local_boxes_fixture',
-          family: 'ollama',
-          model_id: 'qwen2.5-coder:32b',
-          verified_enrollment: true,
-        },
-      ],
-      tiered_routing_used: false,
-      draft_attempts: 0,
-      target_verifier_rollbacks: 0,
-      first_verified_token_ms: null,
-      draft_generation_ms: null,
-      hardware_tuple: {
-        host_os: process.platform,
-        arch: process.arch,
-        device_label: 'Deterministic Clean-Machine Fixture',
-        unified_memory_counted_once: true,
-        no_universal_chip_claim: true,
-        gpu_vram_telemetry: 'unavailable',
-      },
     },
   });
 

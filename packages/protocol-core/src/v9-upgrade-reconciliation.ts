@@ -26,19 +26,17 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  closeSync,
+  linkSync,
   existsSync,
-  fsyncSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
   renameSync,
-  rmSync,
   unlinkSync,
-  writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import type { DesktopProjectStoreFile } from './desktop-project-store.js';
+import { desktopRecoveryGuards, reconcileRestoredExternalActions, V8UpgradeError } from './v8-upgrade-reconciliation.js';
 import type {
   ExternalActionObservation,
   LegacyDesktopOutboxRecord,
@@ -155,66 +153,116 @@ function sha256Buffer(buf: Buffer): string {
   return createHash('sha256').update(buf).digest('hex');
 }
 
-function assertSafeStorePath(targetPath: string, forbiddenCheckoutDirs: readonly string[] = []): string {
-  if (!targetPath || !isAbsolute(targetPath)) {
-    throw new V9UpgradeError('SYMLINK_OR_HARDLINK_REFUSED', 'Store and backup paths must be absolute.', 400);
+function invalid(reason: string): never {
+  throw new V9UpgradeError('INCONSISTENT_STORE_LAYOUT', reason, 400);
+}
+
+function assertSafeStorePath(targetPath: string, forbidden: readonly string[] = [], directory = false): string {
+  if (typeof targetPath !== 'string' || !isAbsolute(targetPath) || targetPath.split(/[\\/]/).includes('..')) {
+    throw new V9UpgradeError('SYMLINK_OR_HARDLINK_REFUSED', 'Use an absolute path without parent traversals.', 400);
   }
   const abs = resolve(targetPath);
-  for (const checkoutDir of forbiddenCheckoutDirs) {
-    const absCheckout = resolve(checkoutDir);
-    if (abs === absCheckout || abs.startsWith(absCheckout + '\\') || abs.startsWith(absCheckout + '/')) {
-      throw new V9UpgradeError('CHECKOUT_PATH_FORBIDDEN', `Path "${abs}" lies inside a forbidden checkout directory.`, 400);
+  for (const checkout of forbidden) {
+    const part = relative(resolve(checkout), abs);
+    if (part !== '..' && !part.startsWith('..' + sep) && !isAbsolute(part)) {
+      throw new V9UpgradeError('CHECKOUT_PATH_FORBIDDEN', 'Storage inside a checkout is forbidden.', 400);
     }
   }
-  if (existsSync(abs)) {
-    const st = lstatSync(abs);
-    if (st.isSymbolicLink() || (st.isFile() && st.nlink > 1)) {
-      throw new V9UpgradeError('SYMLINK_OR_HARDLINK_REFUSED', `Refusing symlink or hardlink at "${abs}".`, 400);
-    }
-  }
-  const dir = dirname(abs);
-  if (existsSync(dir)) {
-    const dst = lstatSync(dir);
-    if (dst.isSymbolicLink()) {
-      throw new V9UpgradeError('SYMLINK_OR_HARDLINK_REFUSED', `Refusing symlink parent directory "${dir}".`, 400);
-    }
+  try {
+    desktopRecoveryGuards.assertSafeLocalFilePath(abs, directory);
+  } catch {
+    throw new V9UpgradeError('SYMLINK_OR_HARDLINK_REFUSED', 'Use private unlinked paths outside checkouts.', 400);
   }
   return abs;
 }
 
-function atomicWriteFile(filePath: string, content: string): void {
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${randomUUID().slice(0, 8)}.tmp`;
-  const fd = openSync(tmpPath, 'wx', 0o600);
-  try {
-    writeFileSync(fd, content, 'utf8');
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
+// DesktopProjectStore uses .lock. Also honor locks left by earlier profile tools.
+function acquireUpgradeLock(path: string): () => void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const lock = path + '.lock';
+  const token = Buffer.from(process.pid + ':' + randomUUID() + '\n');
+  if (lstatSync(path + '.upgrade.lock', { throwIfNoEntry: false })) {
+    throw new V9UpgradeError('CONCURRENT_UPGRADE_IN_PROGRESS', 'Profile migration is in progress.');
   }
-  renameSync(tmpPath, filePath);
-}
-
-function acquireUpgradeLock(lockPath: string): () => void {
-  mkdirSync(dirname(lockPath), { recursive: true });
-  let fd: number;
   try {
-    fd = openSync(lockPath, 'wx', 0o600);
-  } catch (err: any) {
-    if (err?.code === 'EEXIST') {
-      throw new V9UpgradeError('CONCURRENT_UPGRADE_IN_PROGRESS', `Exclusive migration lock held at "${lockPath}".`, 409);
+    desktopRecoveryGuards.writeExclusive(lock, token);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new V9UpgradeError('CONCURRENT_UPGRADE_IN_PROGRESS', 'Desktop writer is active.');
     }
     throw err;
   }
-  writeFileSync(fd, `${process.pid}:${Date.now()}`, 'utf8');
-  closeSync(fd);
   return () => {
-    try {
-      unlinkSync(lockPath);
-    } catch {
-      // already removed
-    }
+    if (existsSync(lock) && readFileSync(lock).equals(token)) unlinkSync(lock);
   };
+}
+
+function inject(point: V9UpgradeFaultPoint, requested?: V9UpgradeFaultPoint) {
+  if (point === requested) throw new V9UpgradeError('INJECTED_UPGRADE_FAULT', 'Injected fault ' + point, 500);
+}
+
+function backup(bytes: Buffer, dir: string, version: V9UpgradeSourceVersion, fault?: V9UpgradeFaultPoint) {
+  inject('before_backup', fault);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const backupPath = join(dir, 'desktop-v' + version + '-backup-' + randomUUID() + '.json');
+  desktopRecoveryGuards.writeExclusive(backupPath, bytes);
+  inject('after_backup', fault);
+  return { backupPath, backupSha256: sha256Buffer(bytes) };
+}
+
+function commitStore(path: string, value: unknown, previous: Buffer | null, validate: (raw: string) => unknown,
+                     fault?: V9UpgradeFaultPoint) {
+  inject('before_stage', fault);
+  const stage = path + '.' + randomUUID() + '.stage';
+  const bytes = Buffer.from(JSON.stringify(value, null, 2) + '\n');
+  desktopRecoveryGuards.writeExclusive(stage, bytes);
+  try {
+    inject('after_stage', fault);
+    inject('before_verify', fault);
+    validate(readFileSync(stage, 'utf8'));
+    inject('after_verify', fault);
+    assertSafeStorePath(path);
+    assertSafeStorePath(stage);
+    if (!readFileSync(stage).equals(bytes) || (previous ? !readFileSync(path).equals(previous) : existsSync(path))) {
+      throw new V9UpgradeError('BACKUP_INTEGRITY_MISMATCH', 'Source or staged generation changed.');
+    }
+    inject('before_swap', fault);
+    if (previous) renameSync(stage, path);
+    else linkSync(stage, path); // Exclusive publish. Never replace a running store or the backup itself.
+  } finally {
+    if (existsSync(stage)) unlinkSync(stage);
+  }
+}
+
+function verifiedBackup(path: string, expected: string): Buffer {
+  if (!existsSync(path) || typeof expected !== 'string' || !/^[a-f0-9]{64}$/i.test(expected)) {
+    throw new V9UpgradeError('BACKUP_INTEGRITY_MISMATCH', 'A backup and its independently retained digest are required.');
+  }
+  const bytes = readFileSync(path);
+  if (sha256Buffer(bytes) !== expected.toLowerCase()) {
+    throw new V9UpgradeError('BACKUP_INTEGRITY_MISMATCH', 'Backup digest mismatch.');
+  }
+  return bytes;
+}
+
+const digest = (s: unknown) => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
+const receiptKey = (s: unknown) => typeof s === 'string' && /^(?:draft_pr:)?[a-f0-9]{64}$/.test(s);
+const id = (s: unknown) => typeof s === 'string' && s.trim().length > 0;
+const epoch = (n: number) => Number.isSafeInteger(n) && n >= 0 && n < Number.MAX_SAFE_INTEGER;
+function unique<T>(rows: T[], key: (r: T) => string, valid: (r: T) => boolean = () => true) {
+  const ids = new Set<string>();
+  if (!Array.isArray(rows)) invalid('Missing collection.');
+  for (const row of rows) {
+    if (!row || !id(key(row)) || ids.has(key(row)) || !valid(row)) invalid('Invalid or duplicate record.');
+    ids.add(key(row));
+  }
+  return ids;
+}
+
+function checkVersion(source: string, target: string) {
+  if (!['8.0.0', '8.6.0'].includes(source) || !(target === '9.0.0' || (source === '8.0.0' && target === '8.6.0'))) {
+    throw new V9UpgradeError('UNSUPPORTED_SOURCE_VERSION', 'Expected 8.0.0 or 8.6.0 and a supported newer target.', 400);
+  }
 }
 
 function parseAndValidateSource(raw: string): DesktopV9ProfileSnapshot {
@@ -226,6 +274,15 @@ function parseAndValidateSource(raw: string): DesktopV9ProfileSnapshot {
   }
   if (!obj || typeof obj !== 'object' || typeof obj.schemaVersion !== 'string' || !obj.operatorProfileId) {
     throw new V9UpgradeError('INCONSISTENT_STORE_LAYOUT', 'Missing schemaVersion or operatorProfileId.', 400);
+  }
+  if (!['8.0.0','8.6.0','9.0.0'].includes(obj.schemaVersion)) {
+    throw new V9UpgradeError('UNSUPPORTED_SOURCE_VERSION', 'Unknown profile schema.', 400);
+  }
+  // The original v8 portable adapter predates the extended fleet collections.
+  if (obj.schemaVersion === '8.0.0' && !Object.hasOwn(obj, 'casLayoutVersion') &&
+      !['recoveryEpoch','owners','consumptionRecords','balances','pausedActors','deliveryRecords'].some(k => k in obj)) {
+    Object.assign(obj, { casLayoutVersion: 3, recoveryEpoch: 1, owners: [], consumptionRecords: [],
+      balances: [], pausedActors: [], deliveryRecords: [] });
   }
   if (obj.casLayoutVersion !== V9_DESKTOP_CAS_LAYOUT_VERSION) {
     throw new V9UpgradeError(
@@ -247,11 +304,30 @@ function parseAndValidateSource(raw: string): DesktopV9ProfileSnapshot {
   ) {
     throw new V9UpgradeError('INCONSISTENT_STORE_LAYOUT', 'Missing required Desktop store collection arrays.', 400);
   }
+  if (!epoch(obj.recoveryEpoch) || (obj.migrationHistory !== undefined && (!Array.isArray(obj.migrationHistory)
+      || obj.migrationHistory.some(h => !h || !digest(h.backupSha256) || !id(h.fromVersion) || !id(h.toVersion)
+        || !Number.isFinite(Date.parse(h.migratedAt)))))) invalid('Invalid recovery epoch or migration history.');
+  const projects = unique(obj.projects, p => p.projectId, p => id(p.name) && typeof p.localOnly === 'boolean');
+  unique(obj.owners, o => o.ownerId, o => typeof o.revoked === 'boolean' && ['owner','admin','member','guest'].includes(o.role));
+  unique(obj.pendingDecisions, d => d.decisionId, d => epoch(d.revision) && typeof d.summary === 'string');
+  unique(obj.consumptionRecords, r => r.recordId, r => id(r.actorId) && id(r.kind) && Number.isFinite(Date.parse(r.consumedAt)));
+  unique(obj.balances, b => JSON.stringify([b.accountId,b.currency]), b => id(b.accountId) && id(b.currency) &&
+    [b.availableAtomic,b.reservedAtomic].every(v => typeof v === 'string' && /^\d+$/.test(v)));
+  unique(obj.pausedActors, a => JSON.stringify([a.projectId,a.actorId]), a => projects.has(a.projectId) && id(a.actorId) &&
+    id(a.sourceWorkerId) && epoch(a.checkpointGeneration) && digest(a.checkpointSha256) && Number.isFinite(Date.parse(a.pausedAt)) &&
+    ['hibernated','migrating','reconciliation_required'].includes(a.status));
+  unique(obj.deliveryRecords, r => r.deliveryRecordId, r => ['1.0','1.1'].includes(r.schemaVersion) &&
+    digest(r.recordSha256) && ['aos_verified','legacy_worker_reported','unverified'].includes(r.verificationProvenance));
+  try {
+    desktopRecoveryGuards.validateSnapshot(obj);
+  } catch {
+    invalid('Invalid attempt, project reference, amount or reservation binding.');
+  }
   return obj;
 }
 
 /**
- * Losslessly upgrades a native Desktop JSON/CAS store from `v8.0.0` or `v8.6.0` to `v9.0.0`
+ * Losslessly upgrades a portable Desktop profile from `v8.0.0` or `v8.6.0` to `v9.0.0`
  * (or intermediate `8.6.0` for sequential `8.0.0 -> 8.6.0 -> 9.0.0` testing).
  */
 export function upgradeDesktopStoreToV9(input: {
@@ -266,62 +342,26 @@ export function upgradeDesktopStoreToV9(input: {
   const targetVersion = input.targetVersion ?? V9_DESKTOP_STORE_SCHEMA_VERSION;
   const forbidden = input.forbiddenCheckoutDirs ?? [];
   const storePath = assertSafeStorePath(input.storePath, forbidden);
-  const backupDir = assertSafeStorePath(input.backupDir, forbidden);
+  const backupDir = assertSafeStorePath(input.backupDir, forbidden, true);
 
   if (!existsSync(storePath)) {
     throw new V9UpgradeError('INCONSISTENT_STORE_LAYOUT', `Desktop store not found at "${storePath}".`, 404);
   }
 
-  const lockPath = `${storePath}.upgrade.lock`;
-  const releaseLock = acquireUpgradeLock(lockPath);
-  const stagePath = `${storePath}.stage.${randomUUID().slice(0, 8)}.json`;
-
+  const releaseLock = acquireUpgradeLock(storePath);
   try {
     const rawBuf = readFileSync(storePath);
-    const originalSha256 = sha256Buffer(rawBuf);
     const current = parseAndValidateSource(rawBuf.toString('utf8'));
 
-    if (current.schemaVersion !== '8.0.0' && current.schemaVersion !== '8.6.0') {
-      throw new V9UpgradeError(
-        'UNSUPPORTED_SOURCE_VERSION',
-        `Unsupported Desktop source schemaVersion "${current.schemaVersion}"; expected "8.0.0" or "8.6.0".`,
-        400,
-      );
-    }
-    if (current.schemaVersion === '8.6.0' && targetVersion === '8.6.0') {
-      throw new V9UpgradeError('UNSUPPORTED_SOURCE_VERSION', 'Store is already at 8.6.0.', 400);
-    }
-
+    checkVersion(current.schemaVersion, targetVersion);
     const sourceVersion = current.schemaVersion as V9UpgradeSourceVersion;
-
-    if (input.faultInject === 'before_backup') {
-      throw new V9UpgradeError('INJECTED_UPGRADE_FAULT', 'Injected fault before_backup (original untouched).', 500);
-    }
-
-    // 1. Write exclusive verified pre-migration backup outside checkout
-    mkdirSync(backupDir, { recursive: true });
-    const backupPath = assertSafeStorePath(
-      join(backupDir, `desktop-v${sourceVersion}-backup-${randomUUID().slice(0, 8)}.json`),
-      forbidden,
-    );
-    atomicWriteFile(backupPath, rawBuf.toString('utf8'));
-    const backupSha256 = sha256Buffer(readFileSync(backupPath));
-    if (backupSha256 !== originalSha256) {
-      throw new V9UpgradeError('BACKUP_INTEGRITY_MISMATCH', 'Backup SHA-256 verification failed.', 500);
-    }
-
-    if (input.faultInject === 'after_backup') {
-      throw new V9UpgradeError('INJECTED_UPGRADE_FAULT', 'Injected fault after_backup (original untouched).', 500);
-    }
-    if (input.faultInject === 'before_stage') {
-      throw new V9UpgradeError('INJECTED_UPGRADE_FAULT', 'Injected fault before_stage (original untouched).', 500);
-    }
+    const { backupPath, backupSha256 } = backup(rawBuf, backupDir, sourceVersion, input.faultInject);
 
     // 2. Transform into target snapshot in memory, preserving legacy provenance & paused actors verbatim
     const upgradedState: DesktopV9ProfileSnapshot = structuredClone(current);
     upgradedState.schemaVersion = targetVersion;
     upgradedState.migratedFromVersion = sourceVersion;
-    upgradedState.recoveryEpoch = Math.max(1, Number(current.recoveryEpoch || 1)) + 1;
+    upgradedState.recoveryEpoch = current.recoveryEpoch + 1;
     upgradedState.migrationHistory = [
       ...(current.migrationHistory ?? []),
       { fromVersion: sourceVersion, toVersion: targetVersion, backupSha256, migratedAt: now },
@@ -332,9 +372,7 @@ export function upgradeDesktopStoreToV9(input: {
 
     for (const attempt of upgradedState.outboxAttempts) {
       // Preserve legacy v7.0.0 worker-reported provenance verbatim (NEVER silently upgrade to aos_verified!)
-      if (attempt.verified_tests_passed === true && !attempt.verificationVerdictDigest) {
-        attempt.verification_provenance = 'legacy_worker_reported';
-      }
+      attempt.verification_provenance = desktopRecoveryGuards.classifyOutboxProvenance(attempt);
       if (attempt.verification_provenance === 'legacy_worker_reported') {
         legacyWorkerReportedCount += 1;
       }
@@ -358,40 +396,7 @@ export function upgradeDesktopStoreToV9(input: {
       }
     }
 
-    // Stage to fresh file outside active target path
-    atomicWriteFile(stagePath, JSON.stringify(upgradedState, null, 2));
-
-    if (input.faultInject === 'after_stage') {
-      throw new V9UpgradeError('INJECTED_UPGRADE_FAULT', 'Injected fault after_stage (original untouched).', 500);
-    }
-    if (input.faultInject === 'before_verify') {
-      throw new V9UpgradeError('INJECTED_UPGRADE_FAULT', 'Injected fault before_verify (original untouched).', 500);
-    }
-
-    // 3. Re-read and verify staged file integrity, row counts, paused actors, and legacy records
-    const stagedParsed = parseAndValidateSource(readFileSync(stagePath, 'utf8'));
-    if (
-      stagedParsed.schemaVersion !== targetVersion ||
-      stagedParsed.projects.length !== current.projects.length ||
-      stagedParsed.pendingDecisions.length !== current.pendingDecisions.length ||
-      stagedParsed.consumptionRecords.length !== current.consumptionRecords.length ||
-      stagedParsed.balances.length !== current.balances.length ||
-      stagedParsed.pausedActors.length !== current.pausedActors.length ||
-      stagedParsed.deliveryRecords.length !== current.deliveryRecords.length ||
-      stagedParsed.outboxAttempts.length !== current.outboxAttempts.length
-    ) {
-      throw new V9UpgradeError('INCONSISTENT_STORE_LAYOUT', 'Staged upgraded snapshot failed row-parity verification.', 500);
-    }
-
-    if (input.faultInject === 'after_verify') {
-      throw new V9UpgradeError('INJECTED_UPGRADE_FAULT', 'Injected fault after_verify (original untouched).', 500);
-    }
-    if (input.faultInject === 'before_swap') {
-      throw new V9UpgradeError('INJECTED_UPGRADE_FAULT', 'Injected fault before_swap (original untouched).', 500);
-    }
-
-    // 4. Atomic switch
-    renameSync(stagePath, storePath);
+    commitStore(storePath, upgradedState, rawBuf, parseAndValidateSource, input.faultInject);
 
     return {
       upgraded: true,
@@ -400,99 +405,92 @@ export function upgradeDesktopStoreToV9(input: {
       targetVersion,
       backupPath,
       backupSha256,
-      recoveryEpoch: stagedParsed.recoveryEpoch,
+      recoveryEpoch: upgradedState.recoveryEpoch,
       legacyWorkerReportedCount,
-      preservedDeliveryV10Count: stagedParsed.deliveryRecords.filter((d) => d.schemaVersion === '1.0').length,
-      preservedDeliveryV11Count: stagedParsed.deliveryRecords.filter((d) => d.schemaVersion === '1.1').length,
-      preservedPausedActorCount: stagedParsed.pausedActors.length,
+      preservedDeliveryV10Count: upgradedState.deliveryRecords.filter((d) => d.schemaVersion === '1.0').length,
+      preservedDeliveryV11Count: upgradedState.deliveryRecords.filter((d) => d.schemaVersion === '1.1').length,
+      preservedPausedActorCount: upgradedState.pausedActors.length,
       reconciliationRequiredAttemptIds,
       dbRestoreDoesNotReverseExternalActions: true,
-      state: stagedParsed,
+      state: upgradedState,
     };
   } finally {
-    if (existsSync(stagePath)) {
-      try {
-        rmSync(stagePath, { force: true });
-      } catch {
-        // ignore cleanup error
-      }
-    }
     releaseLock();
   }
 }
 
-/**
- * Restores a Desktop store from a SHA-256 verified pre-migration backup to a fresh or target path,
- * advancing `recoveryEpoch`, preserving revoked owners as revoked, and fencing all in-flight
- * outbox attempts & open cost reservations into `reconciliation_required`.
- */
-export function restoreDesktopStoreFromVerifiedBackup(input: {
+// Offline operator inputs must come from outside the snapshot rollback domain.
+interface DesktopRestoreInput {
   backupPath: string;
   expectedBackupSha256: string;
   targetStorePath: string;
-  priorRecoveryEpoch?: number;
-  revokedOwnerIds?: readonly string[];
+  priorRecoveryEpoch: number;
   forbiddenCheckoutDirs?: readonly string[];
-}): {
-  restored: true;
-  backupSha256: string;
-  recoveryEpoch: number;
-  reconciliationRequiredAttemptIds: string[];
-  dbRestoreDoesNotReverseExternalActions: true;
-  state: DesktopV9ProfileSnapshot;
-} {
-  const forbidden = input.forbiddenCheckoutDirs ?? [];
-  const backupPath = assertSafeStorePath(input.backupPath, forbidden);
-  const targetStorePath = assertSafeStorePath(input.targetStorePath, forbidden);
+  faultInject?: V9UpgradeFaultPoint;
+}
 
-  if (!existsSync(backupPath)) {
-    throw new V9UpgradeError('BACKUP_INTEGRITY_MISMATCH', `Backup missing at "${backupPath}".`, 404);
+function restoreFresh<T>(input: DesktopRestoreInput, run: (bytes: Buffer, path: string) => T): T {
+  const source = assertSafeStorePath(input.backupPath, input.forbiddenCheckoutDirs);
+  const path = assertSafeStorePath(input.targetStorePath, input.forbiddenCheckoutDirs);
+  const bytes = verifiedBackup(source, input.expectedBackupSha256);
+  if (existsSync(path)) invalid('Restore only to a fresh path. Preserve the running store and backups.');
+  if (!epoch(input.priorRecoveryEpoch)) invalid('Supply the latest independently retained recovery epoch.');
+  const release = acquireUpgradeLock(path);
+  try {
+    return run(bytes, path);
+  } finally {
+    release();
   }
-  const rawBuf = readFileSync(backupPath);
-  const actualSha = sha256Buffer(rawBuf);
-  if (actualSha !== input.expectedBackupSha256.trim().toLowerCase()) {
-    throw new V9UpgradeError(
-      'BACKUP_INTEGRITY_MISMATCH',
-      `Backup SHA-256 ${actualSha} does not match expected ${input.expectedBackupSha256}.`,
-      409,
-    );
-  }
+}
 
-  const state = parseAndValidateSource(rawBuf.toString('utf8'));
-  const priorEpoch = Math.max(Number(state.recoveryEpoch || 1), Number(input.priorRecoveryEpoch || 0));
-  state.recoveryEpoch = priorEpoch + 1;
-
-  // External revocation set MUST stay revoked after restore (never restored from stale backup rows!)
-  const revokedSet = new Set(input.revokedOwnerIds ?? []);
-  for (const o of state.owners) {
-    if (revokedSet.has(o.ownerId)) {
-      o.revoked = true;
+/** Restore a portable profile offline. The operator supplies the current membership and consumption journal. */
+export function restoreDesktopStoreFromVerifiedBackup(input: DesktopRestoreInput & {
+  revokedOwnerIds: readonly string[];
+  consumedSinceBackup: DesktopV9ProfileSnapshot['consumptionRecords'];
+}) {
+  return restoreFresh(input, (rawBuf, targetStorePath) => {
+    const state = parseAndValidateSource(rawBuf.toString('utf8'));
+    checkVersion(state.schemaVersion, '9.0.0');
+    if (input.priorRecoveryEpoch < state.recoveryEpoch || !Array.isArray(input.revokedOwnerIds)
+        || !input.revokedOwnerIds.every(id) || !Array.isArray(input.consumedSinceBackup)) {
+      invalid('Provide current membership, consumption and recovery information.');
     }
-  }
-
-  const reconciliationRequiredAttemptIds: string[] = [];
-  for (const attempt of state.outboxAttempts) {
-    if (attempt.status === 'active' || attempt.status === 'publishing' || attempt.status === 'reconciliation_required') {
-      attempt.status = 'reconciliation_required';
-      attempt.reconciliationReason = 'Restored from pre-migration backup; external PR/charge state must be reconciled';
-      reconciliationRequiredAttemptIds.push(attempt.attemptId);
+    state.recoveryEpoch = input.priorRecoveryEpoch + 1;
+    state.consumptionRecords.push(...input.consumedSinceBackup);
+    const revokedSet = new Set(input.revokedOwnerIds);
+    for (const o of state.owners) {
+      if (revokedSet.has(o.ownerId)) {
+        o.revoked = true;
+      }
     }
-  }
-  for (const res of state.costReservations) {
-    if (res.status === 'open') {
-      res.status = 'reconciliation_required';
-    }
-  }
 
-  atomicWriteFile(targetStorePath, JSON.stringify(state, null, 2));
-  return {
-    restored: true,
-    backupSha256: actualSha,
-    recoveryEpoch: state.recoveryEpoch,
-    reconciliationRequiredAttemptIds,
-    dbRestoreDoesNotReverseExternalActions: true,
-    state,
-  };
+    for (const actor of state.pausedActors) actor.status = 'reconciliation_required';
+    const reconciliationRequiredAttemptIds: string[] = [];
+    for (const attempt of state.outboxAttempts) {
+      attempt.verification_provenance = desktopRecoveryGuards.classifyOutboxProvenance(attempt);
+      // An action might have committed after the snapshot, even for a previously queued row.
+      if (attempt.status !== 'completed') {
+        attempt.status = 'reconciliation_required';
+        attempt.reconciliationReason = 'Restored from pre-migration backup; external PR/charge state must be reconciled';
+        reconciliationRequiredAttemptIds.push(attempt.attemptId);
+      }
+    }
+    for (const res of state.costReservations) {
+      if (res.status === 'open') {
+        res.status = 'reconciliation_required';
+      }
+    }
+
+    commitStore(targetStorePath, state, null, parseAndValidateSource, input.faultInject);
+    return {
+      restored: true as const,
+      backupSha256: sha256Buffer(rawBuf),
+      recoveryEpoch: state.recoveryEpoch,
+      reconciliationRequiredAttemptIds,
+      dbRestoreDoesNotReverseExternalActions: true,
+      state,
+    };
+  });
 }
 
 /**
@@ -504,12 +502,17 @@ export function assertDesktopV9AttemptReadyForExecution(
   forbiddenCheckoutDirs: readonly string[] = [],
 ): LegacyDesktopOutboxRecord {
   const safePath = assertSafeStorePath(storePath, forbiddenCheckoutDirs);
+  if (existsSync(safePath + '.lock') || existsSync(safePath + '.upgrade.lock')) {
+    throw new V9UpgradeError('CONCURRENT_UPGRADE_IN_PROGRESS', 'Desktop writer is active.');
+  }
   const state = parseAndValidateSource(readFileSync(safePath, 'utf8'));
   const attempt = state.outboxAttempts.find((a) => a.attemptId === attemptId);
   if (!attempt) {
     throw new V9UpgradeError('UNKNOWN_OUTBOX_ATTEMPT', `Outbox attempt "${attemptId}" not found.`, 404);
   }
-  if (attempt.status === 'reconciliation_required') {
+  const reservation = state.costReservations.find(r => r.operationId === attempt.operationId);
+  if (!['queued','ready_to_resume'].includes(attempt.status) || attempt.prNumber != null || attempt.prUrl ||
+      attempt.settledUsd || (reservation && (reservation.status !== 'open' || reservation.settledUsd))) {
     throw new V9UpgradeError(
       'RECONCILIATION_REQUIRED',
       `Attempt "${attemptId}" requires external PR/cost reconciliation before any retry (dbRestoreDoesNotReverseExternalActions=true).`,
@@ -526,6 +529,7 @@ export function assertDesktopV9AttemptReadyForExecution(
 export function reconcileDesktopV9OutboxAttempt(input: {
   storePath: string;
   observation: ExternalActionObservation;
+  expectedRecoveryEpoch: number;
   forbiddenCheckoutDirs?: readonly string[];
 }): {
   attemptId: string;
@@ -535,55 +539,134 @@ export function reconcileDesktopV9OutboxAttempt(input: {
   dbRestoreDoesNotReverseExternalActions: true;
 } {
   const safePath = assertSafeStorePath(input.storePath, input.forbiddenCheckoutDirs ?? []);
-  const state = parseAndValidateSource(readFileSync(safePath, 'utf8'));
-  const attempt = state.outboxAttempts.find((a) => a.attemptId === input.observation.attemptId);
-  if (!attempt) {
-    throw new V9UpgradeError('UNKNOWN_OUTBOX_ATTEMPT', `Outbox attempt "${input.observation.attemptId}" not found.`, 404);
-  }
-  if (attempt.operationId !== input.observation.operationId) {
-    throw new V9UpgradeError('INVALID_RECONCILIATION_OBSERVATION', 'Operation ID mismatch in external observation.', 400);
-  }
-
-  let duplicatePrPrevented = false;
-  let duplicateChargePrevented = false;
-  let newStatus: 'completed' | 'ready_to_resume' = 'ready_to_resume';
-
-  if (input.observation.githubPrExists) {
-    attempt.prNumber = input.observation.githubPrNumber ?? attempt.prNumber ?? null;
-    attempt.prUrl = input.observation.githubPrUrl ?? attempt.prUrl ?? null;
-    attempt.status = 'completed';
-    attempt.reconciliationReason = 'Reconciled: external Draft PR already exists; duplicate creation blocked.';
-    duplicatePrPrevented = true;
-    newStatus = 'completed';
-  }
-  if (input.observation.costReservationSettledOnProvider) {
-    attempt.settledUsd = input.observation.settledUsdOnProvider ?? attempt.reservedUsd ?? 0;
-    const res = state.costReservations.find(
-      (r) => r.reservationId === (input.observation.costReservationId ?? attempt.costReservationId),
-    );
-    if (res) {
-      res.status = 'settled';
-      res.settledUsd = attempt.settledUsd;
+  const release = acquireUpgradeLock(safePath);
+  try {
+    const raw = readFileSync(safePath);
+    const state = parseAndValidateSource(raw.toString('utf8'));
+    const obs = input.observation;
+    const attempt = state.outboxAttempts.find(a => a.attemptId === obs?.attemptId);
+    if (!attempt) throw new V9UpgradeError('UNKNOWN_OUTBOX_ATTEMPT', 'Unknown attempt.', 404);
+    if (state.recoveryEpoch !== input.expectedRecoveryEpoch ||
+        (obs.reservationOpenOnProvider !== undefined && typeof obs.reservationOpenOnProvider !== 'boolean')) {
+      throw new V9UpgradeError('INVALID_RECONCILIATION_OBSERVATION', 'Stale epoch or ambiguous provider state.', 400);
     }
-    attempt.status = 'completed';
-    duplicateChargePrevented = true;
-    newStatus = 'completed';
-  }
-  if (newStatus === 'ready_to_resume') {
-    attempt.status = 'ready_to_resume';
-    attempt.reconciliationReason = 'Reconciled: zero external PR or charge observed; explicit operator resume allowed.';
-    const res = state.costReservations.find((r) => r.reservationId === attempt.costReservationId);
-    if (res && res.status === 'reconciliation_required') {
-      res.status = 'released';
+    const reservation = state.costReservations.find(r => r.operationId === attempt.operationId);
+    const free = reservation?.reservedUsd === 0 && !obs.costReservationSettledOnProvider && !obs.githubPrExists;
+    // Use the same identity, PR, reservation and settlement checks as the v8 ledger.
+    // A zero-dollar local hold has no upstream reservation to query.
+    const result = reconcileRestoredExternalActions(state, [{
+      ...obs, reservationOpenOnProvider: obs.reservationOpenOnProvider ?? (free ? true : undefined),
+    }]);
+    const next = result.state as DesktopV9ProfileSnapshot;
+    const updated = next.outboxAttempts.find(a => a.attemptId === attempt.attemptId)!;
+    // Persist partial observations without reopening a PR or charge on a later retry.
+    commitStore(safePath, next, raw, parseAndValidateSource);
+    if (updated.status !== 'completed' && updated.status !== 'ready_to_resume') {
+      throw new V9UpgradeError('RECONCILIATION_REQUIRED', 'Provider or PR result remains unresolved.');
     }
+    return {
+      attemptId: updated.attemptId, newStatus: updated.status,
+      duplicatePrPrevented: obs.githubPrExists,
+      duplicateChargePrevented: obs.costReservationSettledOnProvider,
+      dbRestoreDoesNotReverseExternalActions: true,
+    };
+  } catch (err) {
+    if (err instanceof V8UpgradeError) throw new V9UpgradeError('INVALID_RECONCILIATION_OBSERVATION', err.message, 400);
+    throw err;
+  } finally {
+    release();
   }
+}
 
-  atomicWriteFile(safePath, JSON.stringify(state, null, 2));
+/** Native DesktopProjectStore uses numeric schema 3 in both released versions.
+ * App version is explicit operator input. A portable profile is never a project store. */
+function parseNative(raw: string): DesktopProjectStoreFile {
+  let s: DesktopProjectStoreFile;
+  try { s = JSON.parse(raw); } catch { invalid('Invalid Desktop JSON.'); }
+  const map = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v);
+  if (!s || s.schemaVersion !== 3 || !map(s.idempotencyKeys) || !map(s.deliveryRecords)
+      || !Array.isArray(s.outbox) || !Array.isArray(s.consumedReceiptDigests)
+      || !Array.isArray(s.plans) || !Array.isArray(s.requests) || !Array.isArray(s.contextItems)
+      || (s.clarificationReplies !== undefined && !Array.isArray(s.clarificationReplies))
+      || (s.v9_upgrade !== undefined && (!s.v9_upgrade || !epoch(s.v9_upgrade.recoveryEpoch)
+        || !digest(s.v9_upgrade.backupSha256) || !['8.6.0','9.0.0'].includes(s.v9_upgrade.targetVersion)))) {
+    invalid('Expected a numeric schema-3 DesktopProjectStore.');
+  }
+  const ids = unique(s.projects, p => p.project_id, p => id(p.lobby_id) && id(p.owner_id)
+    && id(p.root_thread_id) && epoch(p.revision) && p.schemaVersion === 'phase47.project.v1');
+  const scoped = (r: { project_id: string; lobby_id: string }) =>
+    s.projects.some(p => p.project_id === r.project_id && p.lobby_id === r.lobby_id);
+  unique(s.outbox, o => o.operation_id, o => scoped(o) && id(o.idempotency_key));
+  unique(s.outbox, o => o.attempt_id);
+  unique(s.requests, r => r.request_id, scoped);
+  unique(s.plans, p => p.project_id, p => ids.has(p.project_id));
+  unique(s.contextItems, i => JSON.stringify([i.project_id,i.item_id]), i => id(i.item_id) && scoped(i));
+  unique(s.consumedReceiptDigests, d => d, receiptKey);
+  unique(s.clarificationReplies ?? [], r => JSON.stringify([r.scopeId,r.projectId,r.requestId,r.clientRequestId]),
+    r => ids.has(r.projectId) && id(r.scopeId) && id(r.requestId) && id(r.clientRequestId));
+  if (Object.values(s.idempotencyKeys).some(v => !v || !ids.has(v.projectId)) ||
+      Object.values(s.deliveryRecords!).some(r => !r || !id(r.delivery_record_id))) invalid('Invalid native reference.');
+  return s;
+}
+
+type NativeTransition = {
+  storePath: string;
+  sourceVersion: V9UpgradeSourceVersion;
+  targetVersion?: '8.6.0' | '9.0.0';
+  forbiddenCheckoutDirs?: readonly string[];
+  faultInject?: V9UpgradeFaultPoint;
+};
+
+function prepareNative(bytes: Buffer, version: V9UpgradeSourceVersion, target: '8.6.0' | '9.0.0', prior?: number) {
+  checkVersion(version, target);
+  const state = parseNative(bytes.toString('utf8'));
+  const previous = state.v9_upgrade;
+  if (previous && (previous.targetVersion !== version || (prior !== undefined && prior < previous.recoveryEpoch))) {
+    invalid('Inconsistent native version or recovery epoch.');
+  }
+  try {
+    state.outbox = state.outbox!.map(row => desktopRecoveryGuards.protectNative(row, prior !== undefined));
+  } catch { invalid('Inconsistent native assignment.'); }
+  const recoveryEpoch = (prior ?? previous?.recoveryEpoch ?? 0) + 1;
+  state.v9_upgrade = { sourceVersion: version, targetVersion: target, backupSha256: sha256Buffer(bytes), recoveryEpoch };
   return {
-    attemptId: attempt.attemptId,
-    newStatus,
-    duplicatePrPrevented,
-    duplicateChargePrevented,
-    dbRestoreDoesNotReverseExternalActions: true,
+    state, recoveryEpoch,
+    reconciliationRequiredAttemptIds: state.outbox.filter(r => r.reconciliation_required).map(r => r.attempt_id),
+    dbRestoreDoesNotReverseExternalActions: true as const,
   };
+}
+
+export function upgradeDesktopProjectStoreToV9(input: NativeTransition & { backupDir: string }) {
+  const path = assertSafeStorePath(input.storePath, input.forbiddenCheckoutDirs);
+  const dir = assertSafeStorePath(input.backupDir, input.forbiddenCheckoutDirs, true);
+  if (!existsSync(path)) invalid('Missing Desktop project store.');
+  const release = acquireUpgradeLock(path);
+  try {
+    const raw = readFileSync(path);
+    const result = prepareNative(raw, input.sourceVersion, input.targetVersion ?? '9.0.0');
+    const saved = backup(raw, dir, input.sourceVersion, input.faultInject);
+    commitStore(path, result.state, raw, parseNative, input.faultInject);
+    return { ...saved, ...result };
+  } finally { release(); }
+}
+
+/** Trusted offline operator only. Use the latest external membership/decisions
+ * and consumption journal. Refuse stale authority rather than publishing it. */
+export function restoreDesktopProjectStoreV9(input: DesktopRestoreInput & {
+  sourceVersion: V9UpgradeSourceVersion;
+  currentAuthoritySha256: string;
+  consumedSinceBackup: readonly string[];
+}) {
+  return restoreFresh(input, (bytes, path) => {
+    const result = prepareNative(bytes, input.sourceVersion, '9.0.0', input.priorRecoveryEpoch);
+    const { projects, requests, consumedReceiptDigests } = result.state;
+    const authority = projects.map(p => [p.lobby_id, p.project_id, p.owner_id, p.members, p.status, p.revision]);
+    if (!Array.isArray(input.consumedSinceBackup) || !input.consumedSinceBackup.every(receiptKey) ||
+        sha256Buffer(Buffer.from(JSON.stringify([authority, requests]))) !== input.currentAuthoritySha256) {
+      throw new V9UpgradeError('RECONCILIATION_REQUIRED', 'Resolve membership, decisions and consumption against current records.');
+    }
+    result.state.consumedReceiptDigests = [...new Set([...consumedReceiptDigests!, ...input.consumedSinceBackup])];
+    commitStore(path, result.state, null, parseNative, input.faultInject);
+    return result;
+  });
 }

@@ -23,17 +23,17 @@ import {
 } from './v9-matched-trials.js';
 
 export const V9_SAMPLE_SPKI_SHA256 =
-  'cafda40c5095989de0719823741b80003ca008d22def8c3286c9505200a2ef65';
+  '940f7848e8c7a957f21cd87768cb99189419363d5dc3d960e79cca0790f4b954';
 
 export const V9_PROOF_PACK_WITNESS_PINS: Readonly<Record<string, string>> = Object.freeze({
   'v9-proof-pack-witness-key.pub.pem':
-    '2c6da558f1693f6f56150e0758a7bb9b25c1078444f800c2d5e78da4e6b2202f',
+    'ca1122de0757c767aa3f70aebb8272d2123544279f68145ecc0738e3256a8def',
   'v9-software-fleet-delivery-record-v1.1.json':
-    '0fa2b8faec5e9e3f42ca9032af5b15e81153e977d2a7d70e118a1e78c0c6b684',
+    'bc11dfb5347d8765911ff08296b7f392a3e34859943ab916101556c2e16faa54',
   'v9-noncode-fleet-delivery-record-v1.1.json':
-    '61c05f1640fcfa601e13ce47f448cc0d9eaf888bdb472b1c6e87d5509958ebe1',
+    '03585a84a13b532ee18424cb595dc8ac71b0452af7db0684f7cb3c27b7b79c45',
   'v9-noncode-fleet-redacted-v1.1.json':
-    'f02e6b82e13df67adc89aab3cdcfca2411844bd1864d948a7bdd60131f5fcbae',
+    '5f3c6b07ce3561b3189c036e944a56f5f12e68ff1b53ca643fe9e70757c7932d',
   'v9-matched-trials-report-v1.json':
     'a7bfdfc98668940e7a2d05607d8a349d40f4facccd4f9b251c0f1c4e134525cf',
 });
