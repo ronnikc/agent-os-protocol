@@ -114,3 +114,4 @@ export * from './actor-hibernation.js';
 export * from './worker-slot-multiplexer.js';
 export * from './swarm-message-bus.js';
 export * from './swarm-protocols.js';
+export * from './phase62-fleet-proof.js';
