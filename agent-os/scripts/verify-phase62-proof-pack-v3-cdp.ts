@@ -295,7 +295,12 @@ async function main(): Promise<void> {
           encoding: 'utf8',
           stdio: 'pipe',
           windowsHide: true,
-          env: { ...process.env, PYTHONPATH: PYTHON_SDK_DIR },
+          env: {
+            ...process.env,
+            PYTHONPATH: PYTHON_SDK_DIR,
+            PYTHONUTF8: '1',
+            PYTHONIOENCODING: 'utf-8',
+          },
         },
       );
     } catch (err: any) {
@@ -323,9 +328,13 @@ async function main(): Promise<void> {
       },
     });
   }
-  const vecPath = join(tmpBase, 'v9-proof-pack-vectors.json');
-  writeFileSync(vecPath, JSON.stringify({ vectors: sdkVectors }), 'utf8');
-  verifyFleetSdkVectors(vecPath);
+  // Go & Rust AGENT_OS_FLEET_VECTOR parity tests require strictly 2 vectors per call ([full, redacted])
+  const swPairPath = join(tmpBase, 'v9-proof-pack-sw-pair.json');
+  const ncPairPath = join(tmpBase, 'v9-proof-pack-nc-pair.json');
+  writeFileSync(swPairPath, JSON.stringify({ vectors: [sdkVectors[0], sdkVectors[2]] }), 'utf8');
+  writeFileSync(ncPairPath, JSON.stringify({ vectors: [sdkVectors[1], sdkVectors[2]] }), 'utf8');
+  verifyFleetSdkVectors(swPairPath);
+  verifyFleetSdkVectors(ncPairPath);
   console.log('  PASS 1 [NATIVE-CANDIDATE] All 5 Proof Pack v3 witnesses & 9 replay files match SHA-256 pins; all 3 v1.1 records verified identically across TS, Python & Go/Rust parity');
 
   // ── CHECK 2: Real Hosted Lobby Proof Pack v3 Routes (Public Read-Only + Scoped Live 6-Role RBAC) ──
