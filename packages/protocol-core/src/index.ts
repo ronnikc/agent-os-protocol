@@ -115,3 +115,5 @@ export * from './worker-slot-multiplexer.js';
 export * from './swarm-message-bus.js';
 export * from './swarm-protocols.js';
 export * from './phase62-fleet-proof.js';
+export * from './v9-matched-trials.js';
+export * from './v9-upgrade-reconciliation.js';

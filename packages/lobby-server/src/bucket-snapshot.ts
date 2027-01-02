@@ -80,7 +80,7 @@ function openSqliteSync(dbPath: string): DatabaseSyncLike {
 
 export const BUCKET_SNAPSHOT_FORMAT = 'agent-os-bucket-snapshot-v1' as const;
 export const MIN_SUPPORTED_RESTORE_SCHEMA = 3;
-export const MAX_SUPPORTED_RESTORE_SCHEMA = 4;
+export const MAX_SUPPORTED_RESTORE_SCHEMA = 5;
 
 export class BucketSnapshotError extends Error {
   readonly code: string;

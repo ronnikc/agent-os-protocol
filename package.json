@@ -237,6 +237,7 @@
     "verify-phase61-fleet-and-cdp": "tsx agent-os/scripts/verify-phase61-fleet-and-cdp.ts",
     "verify-phase61": "tsx agent-os/scripts/verify-phase61.ts",
     "verify-phase62-dual-domain-proof": "tsx agent-os/scripts/verify-phase62-dual-domain-proof.ts",
+    "verify-phase62-matched-trials-and-restore": "tsx agent-os/scripts/verify-phase62-matched-trials-and-restore.ts",
     "verify-v6-review": "node --test agent-os/scripts/verify-v6-review.mjs",
     "benchmark-takeover": "tsx agent-os/scripts/benchmark-takeover.ts",
     "benchmark-workbench-ui": "tsx agent-os/scripts/benchmark-workbench-ui.ts",
