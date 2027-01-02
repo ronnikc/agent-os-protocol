@@ -2641,3 +2641,43 @@ body.p39-role-panel {
   .p59-hosted-table td:nth-child(6)::before { content: var(--label-6) ": "; font-weight: 600; }
   .p59-hosted-table td:nth-child(7)::before { content: var(--label-7) ": "; font-weight: 600; }
 }
+
+/* Phase 61 / Sprint 61.0.2 — Hosted Live Fleet Convergence Strip */
+.p61-hosted-convergence-grid {
+  margin: 4px 0 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+@container (min-width: 540px) {
+  .p61-hosted-convergence-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 900px) {
+  .p61-hosted-convergence-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.p61-hosted-convergence-grid > div {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--p41-edge);
+  background: rgba(8, 15, 29, 0.55);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.p61-hosted-convergence-grid dt {
+  font-size: 0.72rem;
+  color: var(--p41-muted);
+}
+
+.p61-hosted-convergence-grid dd {
+  margin: 2px 0 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+}

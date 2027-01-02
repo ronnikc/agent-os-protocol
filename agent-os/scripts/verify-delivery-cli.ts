@@ -110,7 +110,6 @@ function main(): void {
   }
 
   const rawJson = readRegularFileStrictly(envelopePath, 'delivery envelope');
-  const parsed = JSON.parse(rawJson) as unknown;
 
   const opts: CrossOrgDeliveryVerificationOptions = {
     trustedPublicKeys: trustedKeys,
@@ -119,11 +118,11 @@ function main(): void {
     ...(reproducedArtifactSha256 ? { reproducedArtifactSha256 } : {}),
   };
 
-  const result = verifyDeliveryRecordCrossOrg(parsed, opts);
+  const result = verifyDeliveryRecordCrossOrg(rawJson, opts);
   if (asJson) {
     console.log(JSON.stringify(result, null, 2));
   } else {
-    console.log(`Delivery Record v1.0 Offline Verification (0 code executed, 0 network calls)`);
+    console.log(`Delivery Record Offline Verification (0 code executed, 0 network calls)`);
     console.log(`  Overall Acceptable: ${result.overall_acceptable ? 'YES' : 'NO'}`);
     console.log(`  1. Integrity:       ${result.verdicts.integrity}`);
     console.log(`  2. Coverage:        ${result.verdicts.coverage}`);

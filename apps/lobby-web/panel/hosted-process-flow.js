@@ -504,6 +504,12 @@ export function renderHostedProcessFlow(snapshot, uiState = createHostedProcessF
       (safeSnap && (safeSnap.streamFreshness === 'stale' || safeSnap.streamFreshness === 'offline')),
   );
   const isReplay = Boolean(opts.replayBanner || safeSnap?.streamFreshness === 'replay');
+  const hopCount = !isReplay && !uiState.p58LiveError ? uiState.p58LiveStatus?.recentMigrationCount : null;
+  const swarmRuns = !isReplay && !uiState.p59LiveError ? uiState.p59LiveStatus?.runs : null;
+  const modelRuns = Array.isArray(swarmRuns) ? swarmRuns.filter(r => r.executionMode === 'live_model_run') : null;
+  const clusterSummary = modelRuns
+    ? `Live model runs · Debate ${modelRuns.filter(r => r.protocol === 'adversarial_debate').length} · P2P ${modelRuns.filter(r => r.protocol === 'peer_to_peer').length} · Fixtures ${swarmRuns.filter(r => r.executionMode === 'scripted_offline_fixture').length}`
+    : isReplay ? 'Replay' : 'No swarm snapshot';
   const computed = safeSnap ? computeVisibleGraph(safeSnap, uiState) : null;
 
   const replayBannerHtml = isReplay
@@ -690,6 +696,20 @@ export function renderHostedProcessFlow(snapshot, uiState = createHostedProcessF
           ${safeSnap?.observedAt ? `<span class="pf-obs-stamp" data-testid="pf-observed-at">Observed ${esc(safeSnap.observedAt)}</span>` : ''}
         </div>
       </footer>
+      <section class="p58-hosted-shell p61-hosted-convergence" data-testid="hosted-p61-fleet-convergence-strip" aria-label="Full-Stack Fleet Convergence">
+        <div class="p58-hosted-head">
+          <div>
+            <h4 class="p58-hosted-title">Full-Stack Fleet Convergence (v1.1)</h4>
+            <span class="p58-hosted-badge" data-testid="hosted-p61-transport-isolation-badge">Paired-node migration isolated from node-local serve-local · Browse only · $0</span>
+          </div>
+        </div>
+        <dl class="p61-hosted-convergence-grid">
+          <div><dt>Swarm Protocol Clusters</dt><dd>${esc(clusterSummary)}</dd></div>
+          <div><dt>Actor Migration Hops</dt><dd>${Number.isSafeInteger(hopCount) ? esc(hopCount) + ' recent' : isReplay ? 'Replay' : 'No migration snapshot'}</dd></div>
+          <div><dt>Local Compositor</dt><dd>Node-local status available in Desktop</dd></div>
+          <div><dt>Delivery Record</dt><dd>v1.1 offline parity · 5 readers</dd></div>
+        </dl>
+      </section>
       ${renderHostedElasticSlotSection(uiState, opts)}
       ${renderHostedSwarmProtocolsSection(uiState, opts)}
     </section>

@@ -144,7 +144,7 @@
         <span class="p41-tag">Fail-Closed Pinned Signer Required</span>
       </div>
       <h1 class="p38-h1">Air-Gapped Offline Cryptographic Verifier</h1>
-      <p>Verify Open Protocol <code>v1.0–v2.0</code> artifacts (<code>Delivery Record v1.0</code>, <code>DecisionReceipt</code>, <code>AgentPassport</code>, <code>ExecutionAttestation</code>, and <code>ResilienceCertificate</code>) locally using W3C <code>crypto.subtle</code> (<code>Ed25519</code>, <code>ES256</code>) and bundled pure-JS NIST FIPS-204 (<code>ML-DSA-65</code>) &amp; FIPS-205 (<code>SLH-DSA-SHA2-128s</code>). Unsigned JSON or unpinned signers are rejected fail-closed; Delivery Records emit <strong>4 separate verdicts</strong> (<code>integrity</code>, <code>coverage</code>, <code>freshness</code>, <code>reproduction</code>).</p>
+      <p>Verify Open Protocol <code>v1.0–v2.0</code> artifacts (<code>Delivery Record v1.0</code>, <code>Delivery Record v1.1</code>, <code>DecisionReceipt</code>, <code>AgentPassport</code>, <code>ExecutionAttestation</code>, and <code>ResilienceCertificate</code>) locally using W3C <code>crypto.subtle</code> (<code>Ed25519</code>, <code>ES256</code>) and bundled pure-JS NIST FIPS-204 (<code>ML-DSA-65</code>) &amp; FIPS-205 (<code>SLH-DSA-SHA2-128s</code>). Unsigned JSON or unpinned signers are rejected fail-closed; Delivery Records emit <strong>4 separate verdicts</strong> (<code>integrity</code>, <code>coverage</code>, <code>freshness</code>, <code>reproduction</code>).</p>
       <div class="p41-cta-row">
         <a class="p41-btn-secondary" href="/trust/">Read 9 Proof Boundaries</a>
         <a class="p41-btn-secondary" href="/mainnet-proof/">Mainnet Proof Pilot</a>
@@ -176,7 +176,8 @@
           <button id="verifyBtn" type="button" class="p41-btn-primary">Verify offline</button>
           <button id="sampleValidBtn" type="button" class="p41-btn-secondary">Check sample (valid WebCrypto)</button>
           <button id="sampleTamperBtn" type="button" class="p41-btn-secondary">Check tampered sample</button>
-          <button id="sampleDeliveryValidBtn" type="button" class="p41-btn-secondary">Delivery Record (valid)</button>
+          <button id="sampleDeliveryValidBtn" type="button" class="p41-btn-secondary">Delivery Record v1.0 (valid)</button>
+          <button id="sampleDeliveryV11ValidBtn" type="button" class="p41-btn-secondary">Delivery Record v1.1 (valid)</button>
           <button id="sampleDeliveryWithheldBtn" type="button" class="p41-btn-secondary">Delivery Record (withheld evidence)</button>
           <button id="sampleDeliveryStaleBtn" type="button" class="p41-btn-secondary">Delivery Record (stale check)</button>
           <button id="clearBtn" type="button" class="p41-btn-secondary">Clear</button>
@@ -191,8 +192,8 @@
         <p id="verifySummary">Paste or upload a JSON artifact and supply a pinned signer public key to run fail-closed local cryptographic verification.</p>
       </div>
 
-      <div id="deliveryVerdictSection" class="p41-delivery-section p41-hidden" aria-label="Delivery Record v1.0 four-verdict breakdown">
-        <h3 class="p38-h3">Delivery Record v1.0 — Four Separate Verdicts</h3>
+      <div id="deliveryVerdictSection" class="p41-delivery-section p41-hidden" aria-label="Delivery Record v1.0 and v1.1 four-verdict breakdown">
+        <h3 class="p38-h3">Delivery Record v1.0 / v1.1 — Four Separate Verdicts</h3>
         <div class="p41-legend-grid">
           <div class="p41-legend-item">
             <strong>1. Integrity</strong>
@@ -228,6 +229,9 @@
               <option value="cost_units">Itemized costs</option>
               <option value="selected_files">Selected paths</option>
               <option value="linked_audit_bundle">Audit bundle reference</option>
+              <option value="actor_migrations">Actor migration lineage (v1.1)</option>
+              <option value="swarm_protocol_consensus">Swarm consensus record (v1.1)</option>
+              <option value="local_compositor_provenance">Local compositor provenance (v1.1)</option>
             </select></label>
             <label>Reason <input id="recipientReason" maxlength="200" required /></label>
             <button id="recipientPrepare" type="button">Sign recipient copy locally</button>

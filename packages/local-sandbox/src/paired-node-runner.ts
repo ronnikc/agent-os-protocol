@@ -11,6 +11,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import {
+  verifyAndRestoreActorHibernationBundle,
+  type ActorHibernationBundleEnvelope, type VerifyAndRestoreBundleInput, type PairedExecutionNodeRegistry,
   assertPinnedRunnerImage, assertStatePathOutsideWorkspace, pairedNodeSha256Hex as hash,
   PairedNodeError, signOffloadResultPayload, signPairingChallengePayload, validateNodeTransportEndpoint,
   type NodeResourceCeilings, type PairedExecutionNodeRecord, type PairedNodeTransport,
@@ -31,7 +33,14 @@ interface Binding {
   runnerImage: string;
 }
 interface Job { binding: Binding; input: ReviewedNodeInput }
+interface RestoreReceipt {
+  bundleId: string;
+  fileManifestSha256: string;
+  restoredFileCount: number;
+}
+
 interface Frame {
+  restored?: RestoreReceipt;
   ticket?: string;
   warmKey?: string;
   profile?: string;
@@ -51,6 +60,11 @@ export interface PairedNodeWorkerServerOptions {
   resourceCeilings?: NodeResourceCeilings;
   transport?: PairedNodeTransport;
   advertisedOrigin?: string;
+  /** Opt in only with an atomic, single-use claim on a locally approved
+   * envelope digest. Keys, policy, minimum generation and target stay here. */
+  claimActorRestore?: (envelopeSha256: string) =>
+    (Omit<VerifyAndRestoreBundleInput, 'bundle' | 'destinationNodeId' | 'destinationTransport'> &
+      { minCheckpointGeneration: number }) | null;
 }
 
 function proof(node: string, path: string, nonce: string, ticket: string, digest: string) {
@@ -163,7 +177,8 @@ export class PairedLinuxNodeWorkerServer {
     // sockets pooled across independent authenticated worker transactions.
     res.setHeader('Connection', 'close');
     const path = req.url ?? '';
-    if (req.method !== 'POST' || !['/health', '/offload/run', '/cleanup-status', '/cancel'].includes(path)) throw new Error();
+    const restoring = path === '/actor/restore' && this.opts.claimActorRestore !== undefined;
+    if (req.method !== 'POST' || (!restoring && !['/health', '/offload/run', '/cleanup-status', '/cancel'].includes(path))) throw new Error();
     const header = (name: string) => String(req.headers['x-aos-' + name] ?? '');
     const nonce = header('nonce'), ticket = header('ticket'), digest = header('digest');
     if (!/^[a-f0-9-]{36}$/.test(nonce) || !verify(null, proof(this.nodeId, path, nonce, ticket, digest),
@@ -175,7 +190,7 @@ export class PairedLinuxNodeWorkerServer {
     const parts: Buffer[] = [];
     for await (const part of req) {
       size += part.length;
-      if (size > (path === '/offload/run' ? 13 * 1024 * 1024 : 256)) throw new Error();
+      if (size > (restoring || path === '/offload/run' ? 13 * 1024 * 1024 : 256)) throw new Error();
       parts.push(part);
     }
     const bytes = Buffer.concat(parts);
@@ -192,6 +207,17 @@ export class PairedLinuxNodeWorkerServer {
       const next = randomUUID();
       this.tickets.set(next, Date.now() + 30_000);
       emit({ ticket: next, warmKey: this.warm?.key, profile: profile(this.pinnedRunnerImages, this.resourceCeilings) });
+    } else if (restoring) {
+      if (this.active) throw new Error();
+      const grant = this.opts.claimActorRestore?.(digest);
+      if (!grant || existsSync(grant.targetWorkspaceDir)) throw new Error();
+      const bundle: ActorHibernationBundleEnvelope = JSON.parse(bytes.toString('utf8'));
+      if (bundle.localOnly !== false) throw new Error();
+      const result = verifyAndRestoreActorHibernationBundle({
+        ...grant, bundle, destinationNodeId: this.nodeId, destinationTransport: this.opts.transport ?? 'direct_lan',
+      });
+      emit({ restored: { bundleId: result.bundleId, fileManifestSha256: result.fileManifestSha256,
+        restoredFileCount: result.restoredFileCount } });
     } else if (path === '/cleanup-status' || path === '/cancel') {
       const id = bytes.toString();
       if (path === '/cancel' && this.activeId === id) {
@@ -349,6 +375,35 @@ export class PairedLinuxNodeSnapshotRunner {
     }
     if (!ticket) throw new Error('No signed ticket');
     return ticket;
+  }
+
+  // Re-read the owner policy and live node epoch immediately before sending.
+  // Only the sealed envelope is transferred. Never pass the worker ticket to inference.
+  async restoreActor(registry: PairedExecutionNodeRegistry, bundle: ActorHibernationBundleEnvelope,
+      ticket: string, signal = AbortSignal.timeout(30_000)): Promise<RestoreReceipt> {
+    const policy = registry.getProjectOffloadPolicy(bundle.projectId);
+    const node = registry.getNode(this.node.nodeId);
+    const eligibility = bundle.destinationEligibility;
+    if (bundle.localOnly !== false || !policy?.remoteOffloadApproved || policy.localOnly ||
+        !node || node.status === 'revoked' || node.heartbeatFreshness !== 'reported' ||
+        node.nodeEpoch !== this.node.nodeEpoch || node.endpoint !== this.endpoint ||
+        policy.approvedNodeId !== node.nodeId || policy.approvedEpoch !== node.nodeEpoch ||
+        policy.approvedKey !== node.keyFingerprintSha256 || node.keyFingerprintSha256 !== this.node.keyFingerprintSha256 ||
+        !eligibility.allowedNodeIds?.includes(node.nodeId) || !eligibility.allowedTransports.includes(node.transport) ||
+        eligibility.requiredPolicyDigest !== bundle.policyDigest) {
+      throw new Error('Actor migration requires a current paired node and explicit project approval');
+    }
+    const text = JSON.stringify(bundle);
+    if (Buffer.byteLength(text) > 13 * 1024 * 1024) throw new Error('Actor checkpoint exceeds transport limit');
+    let receipt: RestoreReceipt | undefined;
+    await this.exchange('/actor/restore', text, ticket, signal, frame => {
+      if (receipt || !frame.restored) throw new Error('Unexpected restore response');
+      receipt = frame.restored;
+    });
+    if (!receipt || receipt.bundleId !== bundle.bundleId || receipt.fileManifestSha256 !== bundle.fileManifestSha256) {
+      throw new Error('Restore receipt mismatch');
+    }
+    return receipt;
   }
 
   async confirmedCleanup(attemptId: string, cancel = false) {

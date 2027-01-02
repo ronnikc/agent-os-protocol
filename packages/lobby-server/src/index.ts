@@ -64,3 +64,5 @@ export * from './routes/project-orchestration-routes.js';
 export * from './routes/agent-cursor-routes.js';
 export * from './routes/collaboration-preview-routes.js';
 export * from './bucket-snapshot.js';
+export * from './fleet-fairness-plane.js';
+export * from './sqlite-v5-migration.js';

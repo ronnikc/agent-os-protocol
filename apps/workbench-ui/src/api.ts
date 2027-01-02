@@ -2986,6 +2986,7 @@ export interface WorkbenchPhase58StatusView {
   totalWaitMs: number;
   totalCheckpointMs: number;
   slots: WorkbenchPhase58SlotView[];
+  recentMigrations?: { fromNodeId: string; toNodeId: string }[];
 }
 
 export async function fetchWorkbenchPhase58Status(): Promise<WorkbenchPhase58StatusView> {

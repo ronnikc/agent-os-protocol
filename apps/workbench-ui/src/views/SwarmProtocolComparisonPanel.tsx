@@ -29,11 +29,13 @@ import {
 
 export interface SwarmProtocolComparisonPanelProps {
   disableLiveFetch?: boolean;
+  onSnapshot?: (snapshot: WorkbenchPhase59StatusView | null) => void;
   defaultMode?: 'compare' | 'live';
 }
 
 export function SwarmProtocolComparisonPanel({
   disableLiveFetch = false,
+  onSnapshot,
   defaultMode = 'compare',
 }: SwarmProtocolComparisonPanelProps) {
   const tableCaptionId = useId();
@@ -66,13 +68,16 @@ export function SwarmProtocolComparisonPanel({
     try {
       const data = await fetchWorkbenchPhase59Status();
       setLiveStatus(data);
+      onSnapshot?.(data);
       setStatusMessage(`Loaded live Swarm Protocol status (${data.runCount} runs).`);
     } catch (err) {
+      setLiveStatus(null);
+      onSnapshot?.(null);
       setLiveError(extractErrorMessage(err));
     } finally {
       setLiveBusy(false);
     }
-  }, []);
+  }, [onSnapshot]);
 
   const triggerLiveCompare = useCallback(async () => {
     setLiveBusy(true);
@@ -81,15 +86,18 @@ export function SwarmProtocolComparisonPanel({
       const res = await runWorkbenchPhase59Comparison();
       const updated = await fetchWorkbenchPhase59Status();
       setLiveStatus(updated);
+      onSnapshot?.(updated);
       setStatusMessage(
         `Ran server-side 3-protocol comparison (${res.report.executionMode}, digest ${res.report.identicalInputsDigest.slice(0, 12)}).`,
       );
     } catch (err) {
+      setLiveStatus(null);
+      onSnapshot?.(null);
       setLiveError(extractErrorMessage(err));
     } finally {
       setLiveBusy(false);
     }
-  }, []);
+  }, [onSnapshot]);
 
   const handleTabKeyDown = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
@@ -217,7 +225,11 @@ export function SwarmProtocolComparisonPanel({
                 <div className="p59-live-results" data-testid="p59-run-flow">
                   {liveStatus.runs.map(run => {
                     const bus = run.busSnapshot;
-                    const round = run.rounds[run.rounds.length - 1]!;
+                    const round = run.rounds.at(-1);
+                    if (!round) return <article className="p59-mini-card" key={run.runId}>
+                      <strong>{run.name} · {run.protocol} · {run.executionMode}</strong>
+                      <span>Waiting for the first round</span>
+                    </article>;
                     const votes = round.votes.filter(v => v.optionId !== 'abstain').length;
                     return (
                       <article className="p59-mini-card" key={run.runId}>
