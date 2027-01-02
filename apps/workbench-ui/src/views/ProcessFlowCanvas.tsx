@@ -10,7 +10,7 @@
  * via synchronized `Board` view, and docks a truthful multi-window source-and-age quota/spend footer.
  */
 
-import { compositorLabel, fetchWorkbenchPhase60Status } from '../api';
+import { compositorLabel, fetchWorkbenchPhase60Status, type WorkbenchPhase58StatusView, type WorkbenchPhase59StatusView } from '../api';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -216,10 +216,19 @@ export function ProcessFlowCanvas({
   onStatus,
 }: ProcessFlowCanvasProps) {
   const isControlled = snapshotOverride !== undefined;
+  const [slots, setSlots] = useState<WorkbenchPhase58StatusView | null>(null);
+  const [swarm, setSwarm] = useState<WorkbenchPhase59StatusView | null>(null);
+  const offline = disableLiveStream || isControlled;
+  const hops = !offline ? slots?.recentMigrations : undefined;
+  const lastHop = hops?.at(-1);
+  const runs = !offline ? swarm?.runs : undefined;
+  const liveRuns = runs?.filter(run => run.executionMode === 'live_model_run');
   const [compositor, setCompositor] = useState<string | null>(null);
   useEffect(() => {
     if (disableLiveStream || isControlled) {
       setCompositor(null);
+      setSlots(null);
+      setSwarm(null);
       return;
     }
     let active = true;
@@ -1622,15 +1631,19 @@ export function ProcessFlowCanvas({
         <dl className="p61-convergence-grid">
           <div className="p61-convergence-card" data-testid="p61-cluster-protocol">
             <dt>Swarm Protocol Clusters</dt>
-            <dd>Debate &amp; P2P active · verified Ed25519 votes</dd>
+            <dd>{runs && liveRuns
+              ? `Live model runs · Debate ${liveRuns.filter(r => r.protocol === 'adversarial_debate').length} · P2P ${liveRuns.filter(r => r.protocol === 'peer_to_peer').length} · Fixtures ${runs.filter(r => r.executionMode === 'scripted_offline_fixture').length}`
+              : offline ? 'Offline view' : 'Load swarm status below'}</dd>
           </div>
           <div className="p61-convergence-card" data-testid="p61-migration-hops">
             <dt>Paired-Node Migration Hops</dt>
-            <dd>Authenticated queue · zero compositor credential sharing</dd>
+            <dd>{hops
+              ? `${hops.length} recent${lastHop ? ` · ${lastHop.fromNodeId} → ${lastHop.toNodeId}` : ''}`
+              : offline ? 'Offline view' : 'Load slot status below'}</dd>
           </div>
           <div className="p61-convergence-card" data-testid="p61-compositor-util">
             <dt>Local Compositor (Node-Local)</dt>
-            <dd>{compositor ?? 'Loopback serve-local ready (127.0.0.1)'}</dd>
+            <dd>{offline ? 'Offline view' : compositor ?? 'Checking gateway…'}</dd>
           </div>
           <div className="p61-convergence-card" data-testid="p61-delivery-v11-proof">
             <dt>Delivery Record Proof</dt>
@@ -1638,8 +1651,8 @@ export function ProcessFlowCanvas({
           </div>
         </dl>
       </section>
-      <ElasticSlotDensityPanel disableLiveFetch={Boolean(disableLiveStream || snapshotOverride)} />
-      <SwarmProtocolComparisonPanel disableLiveFetch={Boolean(disableLiveStream || snapshotOverride)} />
+      <ElasticSlotDensityPanel disableLiveFetch={offline} onSnapshot={setSlots} />
+      <SwarmProtocolComparisonPanel disableLiveFetch={offline} onSnapshot={setSwarm} />
     </section>
   );
 }

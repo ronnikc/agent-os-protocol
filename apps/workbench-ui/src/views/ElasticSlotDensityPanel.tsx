@@ -23,12 +23,14 @@ import {
 export interface ElasticSlotDensityPanelProps {
   /** Hide live fetch button when rendered inside an explicit offline/static fixture. */
   disableLiveFetch?: boolean;
+  onSnapshot?: (snapshot: WorkbenchPhase58StatusView | null) => void;
   /** Default mode ('live' or 'replay'). */
   defaultMode?: 'live' | 'replay';
 }
 
 export function ElasticSlotDensityPanel({
   disableLiveFetch = false,
+  onSnapshot,
   defaultMode = 'live',
 }: ElasticSlotDensityPanelProps) {
   const tableCaptionId = useId();
@@ -64,12 +66,15 @@ export function ElasticSlotDensityPanel({
     try {
       const data = await fetchWorkbenchPhase58Status();
       setLiveStatus(data);
+      onSnapshot?.(data);
     } catch (err) {
+      setLiveStatus(null);
+      onSnapshot?.(null);
       setLiveError(extractErrorMessage(err));
     } finally {
       setLiveBusy(false);
     }
-  }, []);
+  }, [onSnapshot]);
 
   const filteredActors = useMemo(() => {
     if (actorFilter === 'all') return frame.actors;

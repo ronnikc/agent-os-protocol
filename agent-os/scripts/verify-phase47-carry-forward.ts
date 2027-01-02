@@ -191,6 +191,12 @@ function checkCoverage() {
     return file;
   }
 
+  const fleetGate = readFileSync(suite('phase61'), 'utf8');
+  for (const name of ['delivery-v1-1', 'fairness-and-migration', 'fleet-and-cdp']) {
+    const file = 'agent-os/scripts/verify-phase61-' + name + '.ts';
+    assert.ok(fleetGate.includes(file) && existsSync(file), 'Missing Phase 61 regression suite: ' + file);
+  }
+
   const compositorGate = readFileSync(suite('phase60'), 'utf8');
   for (const name of ['serve-local', 'tiered-router', 'compositor-ui']) {
     const file = 'agent-os/scripts/verify-phase60-' + name + '.ts';

@@ -141,6 +141,19 @@ func TestDeliveryRecordV11CrossOrgVectors(t *testing.T) {
 	if len(doc.Vectors) < 20 {
 		t.Fatalf("expected at least 20 v1.1 vectors, got %d", len(doc.Vectors))
 	}
+	// Append the generated fleet record without replacing the golden vectors.
+	if extra := os.Getenv("AGENT_OS_FLEET_VECTOR"); extra != "" {
+		raw, err := os.ReadFile(extra)
+		if err != nil {
+			t.Fatal(err)
+		}
+		golden := doc.Vectors
+		doc.Vectors = nil
+		if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Vectors) != 2 {
+			t.Fatal("expected full and redacted fleet vectors", err)
+		}
+		doc.Vectors = append(golden, doc.Vectors...)
+	}
 	for _, v := range doc.Vectors {
 		nowT, err := time.Parse(time.RFC3339, v.Now)
 		if err != nil {

@@ -94,10 +94,17 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     super(dbPath, true);
     this.dbPath = dbPath;
     if (dbPath !== ':memory:') {
+      if (existsSync(`${dbPath}.v5-migration.lock`)) throw Error('Hosted migration or restore in progress.');
       mkdirSync(dirname(dbPath), { recursive: true });
     }
     this.db = openDatabaseSync(dbPath);
-    this.db.exec(`
+    try {
+      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kv_snapshots'").get()) {
+        const version = this.getStoredSchemaVersion();
+        if (version > 5) throw Error('Unsupported future hosted database schema.');
+        if (version === 5) this.validateV5Tables();
+      }
+      this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
       PRAGMA busy_timeout = 5000;
@@ -163,8 +170,7 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
         payload TEXT NOT NULL,
         detected_at TEXT NOT NULL
       );
-    `);
-    try {
+      `);
       this.migrateToSchemaV3();
       const epoch = this.db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('session_epoch');
       this.sessionEpoch = epoch ? Number(epoch.json) : 1;
@@ -194,8 +200,23 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     if (this.closed) return 3;
     const row = this.db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('schema_version');
     if (!row || typeof row.json !== 'string') return 2;
-    const parsed = Number.parseInt(row.json, 10);
-    return Number.isFinite(parsed) ? parsed : 2;
+    if (!/^\d+$/.test(row.json) || !Number.isSafeInteger(Number(row.json))) throw Error('Invalid hosted schema version.');
+    return Number(row.json);
+  }
+
+  private validateV5Tables(): void {
+    const existingTables = new Set(
+      this.db
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+        .all()
+        .map((r) => String(r.name)),
+    );
+    for (const reqTable of ['agent_os_fleet_pools', 'agent_os_fleet_tenants', 'agent_os_fleet_slot_leases', 'fleet_paused_actors',
+      'agent_os_fleet_wait_queue', 'v5_migration_ledger', 'project_dispatch_outbox', 'projects', 'project_members', 'agent_human_ownership']) {
+      if (!existingTables.has(reqTable)) {
+        throw new Error(`Inconsistent v5 hosted database schema: missing required table "${reqTable}".`);
+      }
+    }
   }
 
   private hasTableColumn(tableName: string, columnName: string): boolean {
@@ -214,19 +235,6 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
   private migrateToSchemaV3(): void {
     const currentVer = this.getStoredSchemaVersion();
     if (currentVer > 5) throw new Error('Unsupported future hosted database schema.');
-    if (currentVer === 5) {
-      const existingTables = new Set(
-        this.db
-          .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
-          .all()
-          .map((r) => String(r.name)),
-      );
-      for (const reqTable of ['agent_os_fleet_pools', 'agent_os_fleet_tenants', 'agent_os_fleet_slot_leases', 'fleet_paused_actors']) {
-        if (!existingTables.has(reqTable)) {
-          throw new Error(`Inconsistent v5 hosted database schema: missing required table "${reqTable}".`);
-        }
-      }
-    }
     const hasExistingState = Boolean(
       this.db.prepare('SELECT 1 AS ok FROM kv_snapshots WHERE key = ? LIMIT 1').get('state') ||
       this.db.prepare('SELECT 1 AS ok FROM messages LIMIT 1').get() ||

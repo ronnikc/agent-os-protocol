@@ -20,6 +20,7 @@
  *    (required in CI's dedicated Go and Rust jobs).
  */
 
+import { verifyFleetSdkVectors } from './phase61-sdk-parity.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
@@ -42,8 +43,6 @@ const ROOT = resolve(process.cwd());
 const TSX_CLI = join(ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 const VERIFY_CLI = join(ROOT, 'agent-os', 'scripts', 'verify-delivery-cli.ts');
 const PYTHON_SDK_DIR = join(ROOT, 'sdks', 'python', 'agent_os_bridge');
-const GO_SDK_DIR = join(ROOT, 'sdks', 'go', 'agentosbridge');
-const RUST_SDK_DIR = join(ROOT, 'sdks', 'rust', 'agent-os-bridge');
 
 interface VectorEntry {
   id: string;
@@ -81,15 +80,6 @@ function findPythonBinary(): string {
     }
   }
   throw new Error('Python 3 binary not found.');
-}
-
-function hasBinary(bin: string): boolean {
-  try {
-    execFileSync(bin, ['--version'], { stdio: 'pipe', windowsHide: true });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 async function main(): Promise<void> {
@@ -382,31 +372,10 @@ async function main(): Promise<void> {
   console.log('  PASS 4 [CI-FIXTURE] v1.1 recipient redaction (optional vs required_v1_1_extensions) matches across TS & Browser /verify/');
 
   // 5. Optional local Go & Rust execution (mandatory in CI's Go and Rust jobs)
-  const goExecuted = hasBinary('go');
-  if (goExecuted) {
-    execFileSync('go', ['test', '-v', '-run', 'TestDeliveryRecordV11CrossOrgVectors', './...'], {
-      cwd: GO_SDK_DIR,
-      stdio: 'pipe',
-      windowsHide: true,
-    });
-  } else {
-    const goTestSrc = readFileSync(join(GO_SDK_DIR, 'sdk_v2_test.go'), 'utf8');
-    assert.ok(goTestSrc.includes('TestDeliveryRecordV11CrossOrgVectors'), 'Go v1.1 conformance test must exist');
-  }
-  const rustExecuted = hasBinary('cargo');
-  if (rustExecuted) {
-    execFileSync('cargo', ['test', 'delivery_record_v11_conformance_vectors_exact_parity'], {
-      cwd: RUST_SDK_DIR,
-      stdio: 'pipe',
-      windowsHide: true,
-    });
-  } else {
-    const rustSrc = readFileSync(join(RUST_SDK_DIR, 'src', 'sdk_v2.rs'), 'utf8');
-    assert.ok(rustSrc.includes('delivery_record_v11_conformance_vectors_exact_parity'), 'Rust v1.1 conformance test must exist');
-  }
-  console.log(`  PASS 5 [CI-FIXTURE] Go (executed=${goExecuted}) & Rust (executed=${rustExecuted}) v1.1 conformance suites verified`);
-
-  console.log('\nPhase 61 (Sprint 61.0.1 / V9-20) — ALL 5/5 CHECKS PASSED.\n');
+  const both = verifyFleetSdkVectors();
+  console.log(both ? '  PASS 5 [CI-FIXTURE] Go & Rust v1.1 conformance suites executed'
+    : '  SKIP 5 Incomplete local toolchains. Check the dedicated SDK jobs.');
+  console.log(both ? '\nPhase 61 delivery conformance: 5/5 passed.\n' : '\nPhase 61 delivery conformance: 4 passed, 1 partial.\n');
 }
 
 main().catch((err) => {

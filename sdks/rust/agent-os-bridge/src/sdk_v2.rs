@@ -1742,7 +1742,15 @@ mod tests {
         assert_eq!(doc["schemaVersion"].as_str(), Some("agent-os/delivery-record-conformance/v1.1"));
         let vectors = doc["vectors"].as_array().expect("vectors array");
         assert!(vectors.len() >= 20, "expected >= 20 v1.1 delivery vectors");
-        for v in vectors {
+        let mut inputs: Vec<&Value> = vectors.iter().collect();
+        let extra: Value;
+        if let Some(path) = std::env::var_os("AGENT_OS_FLEET_VECTOR") {
+            extra = serde_json::from_slice(&std::fs::read(path).expect("fleet vector")).expect("fleet JSON");
+            let generated = extra["vectors"].as_array().expect("fleet vector array");
+            assert_eq!(generated.len(), 2);
+            inputs.extend(generated.iter());
+        }
+        for v in inputs {
             let id = v["id"].as_str().unwrap_or("");
             let trusted_keys: Vec<String> = v["trustedPublicKeys"]
                 .as_array()

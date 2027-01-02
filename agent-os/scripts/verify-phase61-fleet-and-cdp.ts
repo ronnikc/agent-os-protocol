@@ -27,6 +27,9 @@
  *     the live end-to-end `Delivery Record v1.1` produced in Check 1!
  */
 
+import { describeNodeInput, PairedLinuxNodeWorkerServer, PairedLinuxNodeSnapshotRunner } from '@agent-os/local-sandbox';
+import { localImage } from './paired-test-image.js';
+import { verifyFleetSdkVectors } from './phase61-sdk-parity.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
@@ -38,10 +41,15 @@ import { pathToFileURL } from 'node:url';
 import WebSocket from 'ws';
 import {
   buildDeliveryRecordV11,
+  buildCanonicalProtocolYaml,
+  createRedactedDeliveryExport,
+  parseSwarmProtocolYaml,
+  signProtocolVote,
+  SwarmProtocolEngine,
   createActorHibernationBundle,
   signDeliveryConsensusVoteV11,
   signDeliveryRecordV11Envelope,
-  verifyAndRestoreActorHibernationBundle,
+  PairedExecutionNodeRegistry,
   verifyDeliveryRecordCrossOrgJson,
   type SignedDeliveryRecordV11Envelope,
 } from '@agent-os-protocol/protocol-core';
@@ -315,6 +323,11 @@ async function waitForSelector(cdp: SimpleCdpClient, selector: string, timeoutMs
 
 async function startFixtureLocalEngine(): Promise<{ port: number; close: () => void }> {
   const srv = createServer((req, res) => {
+    if (Object.keys(req.headers).some(key => key.startsWith('x-aos-'))) {
+      res.writeHead(403);
+      res.end();
+      return;
+    }
     if (req.url === '/api/tags') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ models: [{ name: 'qwen2.5-coder:32b' }] }));
@@ -359,6 +372,44 @@ async function startFixtureLocalEngine(): Promise<{ port: number; close: () => v
   };
 }
 
+// Start both scripted runs before finalizing either. Delivery votes use the
+// same voter identities and evidence tuple as the authenticated engine votes.
+function startRun(dir: string, runId: string, protocol: 'peer_to_peer' | 'adversarial_debate',
+    question: string, evidenceRevision: string, choice: string) {
+  const engine = new SwarmProtocolEngine({ storeDir: join(dir, runId),
+    forbiddenCheckoutDirs: [REPO_ROOT], journalHmacKey: randomBytes(32) });
+  const yaml = buildCanonicalProtocolYaml(protocol, { question, evidenceRevision, options: [choice, 'hold', 'reject'] });
+  const spec = parseSwarmProtocolYaml(yaml);
+  const keys = spec.roster.map(member => ({ ...member, pair: generateKeyPairSync('ed25519') }));
+  const trustedPublicKeysByPrincipal = Object.fromEntries(keys.map(k => [k.principalId,
+    k.pair.publicKey.export({ type: 'spki', format: 'pem' }).toString()]));
+  const created = engine.createRun({ runId, specOrYaml: yaml, trustedPublicKeysByPrincipal });
+  const roundTupleDigest = created.currentRoundTupleDigest;
+  const channel = spec.channels[0]!;
+  for (const [i, senderAgentId] of channel.writers.entries()) {
+    engine.sendBusMessage(runId, { messageId: runId + '-' + i, senderAgentId,
+      channelId: channel.channelId, roundNumber: 1, content: question + ' · ' + evidenceRevision });
+  }
+  return () => {
+    const votes = [];
+    for (const member of keys) {
+      const privateKeyPem = member.pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+      const vote = signProtocolVote({ runId, roundNumber: 1, roundTupleDigest, voterAgentId: member.agentId,
+        voterPrincipalId: member.principalId, optionId: choice, evidenceRevision, nonce: 'nonce-' + member.agentId,
+        rationale: 'Fixture recommendation on the reviewed evidence' }, privateKeyPem);
+      engine.submitAuthenticatedVote(runId, vote);
+      if (member.role !== 'judge') votes.push(signDeliveryConsensusVoteV11({
+        vote_id: 'vote-' + member.agentId, voter_principal_id: member.principalId,
+        option: choice, round_tuple_digest: roundTupleDigest,
+      }, privateKeyPem));
+    }
+    const consensus = engine.finalizeRound(runId);
+    assert.equal(consensus.winnerOptionId, choice);
+    const bus = engine.getRunSummary(runId).busSnapshot;
+    return { votes, consensus, bus };
+  };
+}
+
 async function main(): Promise<void> {
   console.log('\n=== Phase 61 (Sprint 61.0.3 / V9-20 & V9-21) — Integrated Cross-Project Fleet Suite & Chrome CDP ===');
 
@@ -393,6 +444,11 @@ async function main(): Promise<void> {
   process.env.AGENT_OS_SERVE_LOCAL_PORT = String(bound.port);
   process.env.AGENT_OS_SERVE_LOCAL_TOKEN = gatewayToken;
 
+  const docker = process.platform === 'linux' && (process.env.GITHUB_ACTIONS === 'true' || existsSync('/usr/bin/docker'));
+  const runnerImage = docker ? localImage(tmpDir) : 'local/agent-os-runner@sha256:' + '1'.repeat(64);
+  let pairedWorker: PairedLinuxNodeWorkerServer | undefined;
+  const finishPeers = startRun(tmpDir, 'proj-noncode-p2p', 'peer_to_peer',
+    'Which supplier quote meets the budget?', sha256Hex('project-b-quotes'), 'quote_b');
   // Captured live Delivery Record v1.1 from Check 1 to also verify in real Chromium /verify/ in Check 4!
   let liveV11Envelope: SignedDeliveryRecordV11Envelope | null = null;
   let liveV11PubPem = '';
@@ -400,10 +456,11 @@ async function main(): Promise<void> {
   try {
     // ── CHECK 1: Full End-to-End Lineage -> Delivery Record v1.1 verified across TS, Python & Browser ──
     await check('1. End-to-end lineage (approved request -> checkpoint -> paired-node migration -> serve-local -> Debate -> exact retest -> Delivery Record v1.1)', async () => {
-      const srcDir = join(tmpDir, 'worker1-slot0');
+      const projectDir = join(tmpDir, 'project');
+      const srcDir = join(projectDir, 'worker1-slot0');
       const dstDir = join(tmpDir, 'worker2-slot1');
       mkdirSync(join(srcDir, 'src'), { recursive: true });
-      writeFileSync(join(srcDir, 'src', 'auth.ts'), 'export const verify = (v: string) => v.length > 0;\n', 'utf8');
+      writeFileSync(join(srcDir, 'src', 'auth.ts'), 'export const verify = (v) => v.length > 0;\n', 'utf8');
       writeFileSync(join(srcDir, 'src', 'unused-hunk.ts'), 'export const draft = true;\n', 'utf8');
 
       const migKp = generateKeyPairSync('ed25519');
@@ -412,6 +469,40 @@ async function main(): Promise<void> {
       const aesKey = randomBytes(32);
       const policyDigest = sha256Hex('policy:proj-software-debate:epoch1');
       const baseRev = 'a'.repeat(40);
+
+      const operator = generateKeyPairSync('ed25519');
+      const registry = new PairedExecutionNodeRegistry();
+      const owner = 'fixture-owner';
+      let pendingDigest: string | undefined;
+      pairedWorker = new PairedLinuxNodeWorkerServer({
+        nodeId: 'worker-node-2', displayName: 'Worker 2', transport: 'direct_lan',
+        poolDir: join(tmpDir, 'paired-pool'), pinnedRunnerImages: [runnerImage],
+        operatorPublicKeyPem: operator.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+        claimActorRestore(digest) {
+          if (digest !== pendingDigest) return null;
+          pendingDigest = undefined;
+          return {
+            targetWorkspaceDir: dstDir, expectedTenantId: 'tenant-a', expectedProjectId: 'proj-software-debate',
+            expectedActorId: 'actor-code-repair-01', expectedBaseRevision: baseRev, minCheckpointGeneration: 1,
+            expectedPolicyDigest: policyDigest, trustedPublicKeysById: { 'coord-key-1': migPubPem }, encryptionKey: aesKey,
+          };
+        },
+      });
+      const { endpoint } = await pairedWorker.start();
+      const challenge = registry.createPairingChallenge({ authenticatedOwnerId: owner, transport: 'direct_lan' });
+      const paired = registry.completePairingChallenge({
+        challengeId: challenge.challengeId, authenticatedOwnerId: owner, nodeId: pairedWorker.nodeId, endpoint,
+        displayName: pairedWorker.displayName, publicKeyPem: pairedWorker.publicKeyPem, platform: 'linux',
+        pinnedRunnerImages: pairedWorker.pinnedRunnerImages, resourceCeilings: pairedWorker.resourceCeilings,
+        signatureBase64: pairedWorker.signChallenge(challenge),
+      });
+      const runner = new PairedLinuxNodeSnapshotRunner(paired,
+        operator.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
+      const ticket = await runner.heartbeat();
+      registry.recordHeartbeat(paired.nodeId);
+      const project = { projectId: 'proj-software-debate', workspaceDir: projectDir, localOnly: false, nodeId: paired.nodeId, runnerImage };
+      const approval = registry.approveProjectOffloadPolicy({ ...project, authenticatedOwnerId: owner });
+      const inputDigest = sha256Hex(JSON.stringify([project.projectId, approval.approvedNodeId, approval.approvedKey, policyDigest, baseRev]));
 
       // Step 1a: Hibernate actor on Worker 1 (AES-256-GCM + Ed25519, zero secrets)
       const bundle = createActorHibernationBundle({
@@ -430,7 +521,7 @@ async function main(): Promise<void> {
           requiredPolicyDigest: policyDigest,
         },
         threadCursor: 'thread-p61-cursor-1',
-        pinnedContextDigest: sha256Hex('ctx:proj-software-debate'),
+        pinnedContextDigest: inputDigest,
         workspaceDir: srcDir,
         encryptionKey: aesKey,
         signerKeyId: 'coord-key-1',
@@ -445,26 +536,31 @@ async function main(): Promise<void> {
         'Content-Type': 'application/json',
       };
       assertMigrationCompositorCredentialBoundary({
-        migrationEndpointUrl: 'https://worker-node-2.lan.internal:9443/v1/migrations/restore',
-        migrationAuthHeader: 'Bearer paired_node_mig_secret_xyz',
+        migrationEndpointUrl: endpoint + '/actor/restore',
+        migrationAuthHeader: ticket,
         compositorEndpointUrl: `http://127.0.0.1:${bound.port}/v1/chat/completions`,
         compositorRequestHeaders: compositorHeaders,
       });
 
-      // Step 1c: Restore & verify byte/row digests on Worker 2
-      const restored = verifyAndRestoreActorHibernationBundle({
-        bundle,
-        targetWorkspaceDir: dstDir,
-        expectedTenantId: 'tenant-a',
-        expectedProjectId: 'proj-software-debate',
-        expectedActorId: 'actor-code-repair-01',
-        expectedBaseRevision: baseRev,
-        expectedPolicyDigest: policyDigest,
-        destinationNodeId: 'worker-node-2',
-        destinationTransport: 'direct_lan',
-        trustedPublicKeysById: { 'coord-key-1': migPubPem },
-        encryptionKey: aesKey,
-      });
+      // Step 1c. A queued grant identifies the exact approved envelope.
+      const queue = new SqliteFleetFairnessPlane(join(tmpDir, 'handoff.sqlite'));
+      let restored: Awaited<ReturnType<typeof runner.restoreActor>>;
+      try {
+        const job = { poolId: 'handoff', tenantId: bundle.tenantId, actorId: bundle.actorId };
+        await queue.initializeSchema();
+        await queue.configurePool({ poolId: job.poolId, globalMaxSlots: 1 });
+        await queue.registerTenant({ ...job, maxSlots: 1, weight: 1, maxWaitRounds: 1 });
+        assert.ok((await queue.enqueueWaiter(job)).ok);
+        const dispatch = await queue.dispatchNextFairSlot({ ...job, schedulerId: paired.nodeId, nowMs: Date.now(), leaseTtlMs: 30_000 });
+        assert.ok(dispatch.ok && dispatch.lease.actorId === bundle.actorId);
+        pendingDigest = sha256Hex(JSON.stringify(bundle));
+        await assert.rejects(runner.restoreActor(registry, { ...bundle, localOnly: true }, ticket), /explicit project approval/);
+        assert.equal(existsSync(dstDir), false);
+        restored = await runner.restoreActor(registry, bundle, ticket);
+        assert.equal(pendingDigest, undefined);
+        await assert.rejects(runner.restoreActor(registry, bundle, await runner.heartbeat()), /refused request/);
+        assert.ok((await queue.releaseSlot({ poolId: job.poolId, leaseId: dispatch.lease.leaseId, schedulerId: paired.nodeId })).released);
+      } finally { queue.close(); }
       assert.equal(restored.fileManifestSha256, bundle.fileManifestSha256);
       assert.equal(restored.restoredFileCount, 2);
 
@@ -487,18 +583,47 @@ async function main(): Promise<void> {
       const trimmedTree = sha256Hex(readFileSync(join(dstDir, 'src', 'auth.ts'), 'utf8'));
       assert.notEqual(trimmedTree, preTrimTree);
 
-      // Step 1f: Adversarial Debate consensus votes (2 distinct Ed25519 voters + unconflicted judge)
-      const roundTupleDigest = sha256Hex(`debate:proj-software-debate:${trimmedTree}`);
-      const voteKp1 = generateKeyPairSync('ed25519');
-      const voteKp2 = generateKeyPairSync('ed25519');
-      const vote1 = signDeliveryConsensusVoteV11(
-        { vote_id: 'v_pro_1', voter_principal_id: 'debater-pro', option: 'approve_trimmed_tree', round_tuple_digest: roundTupleDigest },
-        voteKp1.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-      );
-      const vote2 = signDeliveryConsensusVoteV11(
-        { vote_id: 'v_ver_2', voter_principal_id: 'debater-verifier', option: 'approve_trimmed_tree', round_tuple_digest: roundTupleDigest },
-        voteKp2.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-      );
+      // Execute the selected bytes. Bind the paired worker's signed result
+      // to the reviewed tree on Linux instead of issuing a constant pass.
+      const entry = 'tests/retest.mjs';
+      const verifier = [
+        'import assert from "node:assert/strict";',
+        'import { readFileSync, existsSync } from "node:fs";',
+        'import { createHash } from "node:crypto";',
+        'const content = readFileSync("src/auth.ts", "utf8");',
+        `assert.equal(createHash("sha256").update(content).digest("hex"), "${trimmedTree}");`,
+        'assert.equal(existsSync("src/unused-hunk.ts"), false);',
+        'const { verify } = await import("data:text/javascript," + encodeURIComponent(content));',
+        'assert.equal(verify(""), false); assert.equal(verify("x"), true);',
+        'console.log("trimmed-tree-ok");',
+      ].join('\n');
+      const reviewed = { repoSha: baseRev, runnerImage, entry, files: [
+        { relPath: 'src/auth.ts', content: readFileSync(join(dstDir, 'src/auth.ts'), 'utf8') },
+        { relPath: entry, content: verifier },
+      ], patches: [] };
+      const attempt = registry.prepareAndDispatchOffload({ ...project, ...describeNodeInput(reviewed),
+        operationId: 'op-p61-01', assignmentRevision: bundle.assignmentRevision + 1, workUnitId: bundle.actorId,
+        leaseToken: randomBytes(16).toString('hex') });
+      let evidence: string;
+      if (docker) {
+        const run = await runner.executeOffload(attempt, reviewed, await runner.heartbeat(),
+          () => {}, () => {}, AbortSignal.timeout(30_000));
+        assert.equal(run.submission.verdict.passed, true);
+        assert.equal(registry.submitSignedOffloadResult(run.submission, run).status, 'completed');
+        evidence = sha256Hex(JSON.stringify(run.submission.verdict));
+        console.log('  PASS Linux Docker paired worker exact tree retest');
+      } else {
+        registry.fenceAttempt(attempt.attemptId, 'no_linux_docker');
+        const output = execFileSync(process.execPath, ['--input-type=module', '-e', verifier], { cwd: dstDir, encoding: 'utf8' });
+        assert.match(output, /trimmed-tree-ok/);
+        evidence = sha256Hex(JSON.stringify([trimmedTree, output]));
+        console.log('  PASS portable retest after authenticated handoff. Docker qualification runs in Ubuntu CI.');
+      }
+
+      // Step 1f. Record the non-judge votes after the independent judge's ruling.
+      const debate = startRun(tmpDir, 'debate_round_p61', 'adversarial_debate',
+        'Approve the exact retested selection?', trimmedTree, 'approve_trimmed_tree')();
+      const roundTupleDigest = debate.consensus.roundTupleDigest;
 
       const relSignerKp = generateKeyPairSync('ed25519');
       const relPrivPem = relSignerKp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
@@ -513,7 +638,7 @@ async function main(): Promise<void> {
           task_id: 'task-p61-auth-fix',
           operation_id: 'op-p61-01',
           assignment_revision: 1,
-          input_digest: sha256Hex('approved-request:proj-software-debate'),
+          input_digest: inputDigest,
           acceptance_checks: ['chk_exact_retest'],
           allowed_scope: ['src/auth.ts'],
           owner_id: 'owner-org-a',
@@ -526,7 +651,7 @@ async function main(): Promise<void> {
           worker: { account_id: 'w1', agent_id: 'actor-code-repair-01', model_id: 'qwen2.5-coder:32b', display_name: 'Code Repair Actor' },
           reviewer: { account_id: 'r1', agent_id: 'reviewer-independent', model_id: 'human', display_name: 'Independent Reviewer' },
           execution_location: 'paired_node_lan',
-          decision_receipt_digests: [sha256Hex('receipt:op-p61-01')],
+          decision_receipt_digests: [sha256Hex(JSON.stringify([inputDigest, restored]))],
         },
         changes: {
           base_sha: baseRev,
@@ -566,7 +691,7 @@ async function main(): Promise<void> {
           task_id: 'task-p61-auth-fix',
           operation_id: 'op-p61-01',
           assignment_revision: 1,
-          input_digest: sha256Hex('approved-request:proj-software-debate'),
+          input_digest: inputDigest,
           acceptance_checks: ['chk_exact_retest'],
           allowed_scope: ['src/auth.ts'],
           owner_id: 'owner-org-a',
@@ -575,11 +700,11 @@ async function main(): Promise<void> {
           required_v1_1_extensions: ['actor_migrations', 'swarm_protocol_consensus', 'local_compositor_provenance'],
         },
         actors: {
-          attempt_id: 'att_p61_2',
+          attempt_id: attempt.attemptId,
           worker: { account_id: 'w1', agent_id: 'actor-code-repair-01', model_id: 'qwen2.5-coder:32b', display_name: 'Code Repair Actor' },
           reviewer: { account_id: 'r1', agent_id: 'reviewer-independent', model_id: 'human', display_name: 'Independent Reviewer' },
           execution_location: 'paired_node_lan',
-          decision_receipt_digests: [sha256Hex('receipt:op-p61-01')],
+          decision_receipt_digests: [sha256Hex(JSON.stringify([inputDigest, restored]))],
         },
         changes: {
           base_sha: baseRev,
@@ -597,11 +722,11 @@ async function main(): Promise<void> {
             check_id: 'chk_exact_retest',
             name: 'Exact Trimmed Tree Retest',
             provenance: 'aos_verified',
-            runner_id: 'aos-worker-node-2',
-            attempt_id: 'att_p61_2',
+            runner_id: docker ? 'aos-worker-node-2' : 'portable-fixture',
+            attempt_id: attempt.attemptId,
             observed_at: '2027-01-01T11:58:00Z',
             verdict: 'passed',
-            evidence_digest: sha256Hex(`ev:retest:${trimmedTree}`),
+            evidence_digest: evidence,
           },
         ],
         cost_breakdown: { confirmed_usd: 0, reserved_usd: 0, estimated_usd: 0, unresolved_usd: 0, units: [] },
@@ -626,15 +751,15 @@ async function main(): Promise<void> {
           protocol_kind: 'adversarial_debate',
           round_id: 'debate_round_p61',
           round_tuple_digest: roundTupleDigest,
-          message_log_root_digest: sha256Hex('msglog:debate_round_p61'),
-          send_budget_used: 4,
-          send_budget_cap: 12,
-          quorum_required: 2,
-          vote_count: 2,
+          message_log_root_digest: sha256Hex(JSON.stringify(debate.bus.recentFlow)),
+          send_budget_used: debate.bus.messageCount,
+          send_budget_cap: debate.bus.budgets.maxRunMessages,
+          quorum_required: debate.consensus.quorumRequired,
+          vote_count: debate.votes.length,
           outcome: 'decided',
           winning_option: 'approve_trimmed_tree',
-          judge_principal_id: 'judge-independent-p61',
-          votes: [vote1, vote2],
+          judge_principal_id: 'principal-judge',
+          votes: debate.votes,
         },
         local_compositor_provenance: {
           gateway_mode: 'loopback_only',
@@ -642,11 +767,11 @@ async function main(): Promise<void> {
           engines: [
             { engine_id: 'eng_node2_ollama', family: 'ollama', model_id: 'qwen2.5-coder:32b', verified_enrollment: true },
           ],
-          tiered_routing_used: true,
-          draft_attempts: 2,
+          tiered_routing_used: false,
+          draft_attempts: 0,
           target_verifier_rollbacks: 0,
-          first_verified_token_ms: 112,
-          draft_generation_ms: 280,
+          first_verified_token_ms: null,
+          draft_generation_ms: null,
           hardware_tuple: {
             host_os: process.platform,
             arch: process.arch,
@@ -688,6 +813,33 @@ async function main(): Promise<void> {
       const bRes = await verifierMod.verifyArtifactOffline(finalJson, { pinnedKeys: [relPubPem], nowMs: Date.parse(nowIso) });
       assert.equal(bRes.overall_acceptable, true);
       assert.deepEqual(bRes.verdicts, tsRes.verdicts);
+
+      const fleetVector = join(tmpDir, 'fleet-vector.json');
+      const copy = createRedactedDeliveryExport(finalEnv, {
+        recipientScope: 'fixture-recipient', exportedBy: 'fixture-owner', exportedAt: nowIso,
+        redactions: [{ target: 'actor_migrations', reason: 'Internal fleet details', isRequiredEvidence: false }],
+        signer: { signerId: 'org-a', privateKeyPem: relPrivPem, publicKeyPem: relPubPem },
+      });
+      const redactedJson = JSON.stringify(copy);
+      const expectedCopy = verifyDeliveryRecordCrossOrgJson(redactedJson, { trustedPublicKeys: [relPubPem], now: nowIso });
+      assert.equal(expectedCopy.verdicts.coverage, 'incomplete_omissions');
+      assert.equal(expectedCopy.overall_acceptable, false);
+      const browserCopy = await verifierMod.verifyArtifactOffline(redactedJson, { pinnedKeys: [relPubPem], nowMs: Date.parse(nowIso) });
+      assert.deepEqual(browserCopy.verdicts, expectedCopy.verdicts);
+      const pythonCopy = JSON.parse(execFileSync(pyBin, ['-c', [
+        'import sys,json',
+        'from agent_os_bridge.delivery_record import verify_delivery_record_cross_org',
+        'record,key,now=json.load(sys.stdin)',
+        'print(json.dumps(verify_delivery_record_cross_org(record,trusted_public_keys=[key],now=now)))',
+      ].join('\n')], { input: JSON.stringify([copy, relPubPem, nowIso]), encoding: 'utf8', cwd: PYTHON_SDK_DIR }));
+      assert.deepEqual(pythonCopy.verdicts, expectedCopy.verdicts);
+      writeFileSync(fleetVector, JSON.stringify({ vectors: [
+        { id: 'generated-paired-fleet', trustedPublicKeys: [relPubPem], now: nowIso, rawJson: finalJson,
+          expected: { overall_acceptable: true, verdicts: tsRes.verdicts, required_reason_codes: [] } },
+        { id: 'generated-recipient', trustedPublicKeys: [relPubPem], now: nowIso, rawJson: redactedJson,
+          expected: { overall_acceptable: false, verdicts: expectedCopy.verdicts, required_reason_codes: ['DELIVERY_EVIDENCE_WITHHELD'] } },
+      ] }));
+      verifyFleetSdkVectors(fleetVector);
 
       // 1-byte tamper rejection
       const tamperedEnv = structuredClone(finalEnv);
@@ -770,6 +922,9 @@ async function main(): Promise<void> {
         const evictedA = kvCache.invalidatePolicyEpoch('tenant-shared', 'proj-software-debate', 'ep-2');
         assert.equal(evictedA, 1);
 
+        const peers = finishPeers();
+        assert.equal(peers.consensus.winnerOptionId, 'quote_b');
+        assert.ok(peers.bus.messageCount > 0);
         // Zeroize slot 0 before recycling to Project B
         rmSync(slot0Dir, { recursive: true, force: true });
         mkdirSync(slot0Dir, { recursive: true });
@@ -871,6 +1026,16 @@ async function main(): Promise<void> {
       res.end(JSON.stringify(data));
     };
 
+    const hosted = await import(pathToFileURL(join(REPO_ROOT, 'apps/lobby-web/panel/hosted-process-flow.js')).href);
+    const panel = hosted.createHostedProcessFlowState();
+    assert.match(hosted.renderHostedProcessFlow(null, panel), /No migration snapshot/);
+    panel.p58LiveStatus = { recentMigrationCount: 3 };
+    panel.p59LiveStatus = { runs: [{ protocol: 'peer_to_peer', executionMode: 'live_model_run' }] };
+    const observed = hosted.renderHostedProcessFlow(null, panel);
+    assert.match(observed, /Debate 0 · P2P 1 · Fixtures 0/);
+    assert.match(observed, /3 recent/);
+    assert.doesNotMatch(hosted.renderHostedProcessFlow(null, panel, { replayBanner: 'Replay' }), /3 recent|P2P 1/);
+
     const parseBody = async (r: IncomingMessage): Promise<Record<string, unknown>> => {
       const chunks: Buffer[] = [];
       for await (const c of r) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
@@ -904,6 +1069,18 @@ async function main(): Promise<void> {
       }
       if (pathname === '/api/workbench/auth/status') {
         sendJson(res, { ok: true, paired: true, authenticated: true, role: 'operator', mode: 'desktop_paired' });
+        return;
+      }
+      if (pathname === '/api/workbench/phase58/status') {
+        sendJson(res, { ok: true, slots: [], activeLeaseCount: 1, maxActiveSlots: 2,
+          recentMigrations: [{ fromNodeId: 'node-A', toNodeId: 'node-B' }] });
+        return;
+      }
+      if (pathname === '/api/workbench/phase59/status') {
+        sendJson(res, { ok: true, runCount: 2, lastComparison: null, runs: [
+          { runId: 'A', name: 'Review', protocol: 'adversarial_debate', executionMode: 'live_model_run', rounds: [] },
+          { runId: 'B', name: 'Compare', protocol: 'peer_to_peer', executionMode: 'scripted_offline_fixture', rounds: [] },
+        ] });
         return;
       }
       if (pathname === '/api/workbench/process-flow') {
@@ -1008,6 +1185,17 @@ async function main(): Promise<void> {
           await client.send('Page.navigate', { url: `${wbOrigin}/workbench/?view=flow` });
           await waitForSelector(client, '[data-testid="p61-fleet-convergence-strip"]');
           await waitForSelector(client, '[data-testid="pf-local-compositor-chip"][data-loaded="true"]');
+
+          const stripText = () => client.evalJson<string>(`document.querySelector('[data-testid="p61-fleet-convergence-strip"]').innerText`);
+          assert.doesNotMatch(await stripText(), /P2P active|verified Ed25519 votes|Loopback serve-local ready|Live model runs/);
+          for (const id of ['p58-load-live-btn', 'p59-view-live', 'p59-load-live-btn']) {
+            await waitForSelector(client, `[data-testid="${id}"]`);
+            await client.evalJson(`document.querySelector('[data-testid="${id}"]').click(); true`);
+          }
+          await waitForSelector(client, '[data-testid="p58-live-snapshot"]');
+          await waitForSelector(client, '[data-testid="p59-live-snapshot"]');
+          assert.match(await stripText(), /Debate 1 · P2P 0 · Fixtures 1/);
+          assert.match(await stripText(), /1 recent · node-A → node-B/);
 
           const flowCheck = await client.evalJson<{
             hasStrip: boolean;
@@ -1138,6 +1326,8 @@ async function main(): Promise<void> {
     }
   } finally {
     await gateway.stop();
+    await pairedWorker?.stop();
+    if (docker) execFileSync('/usr/bin/docker', ['image', 'rm', runnerImage.split('@')[1]!], { stdio: 'ignore' });
     fixtureEngine.close();
     await new Promise((r) => setTimeout(r, 200));
     try {

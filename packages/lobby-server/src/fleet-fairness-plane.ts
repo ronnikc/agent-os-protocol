@@ -20,7 +20,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import { computePgAdvisoryLockKey, type PgQueryClient } from './postgres-store.js';
@@ -201,6 +201,7 @@ export type FleetDispatchResult =
         | 'POOL_NOT_FOUND'
         | 'TENANT_NOT_REGISTERED'
         | 'TENANT_REVOKED'
+        | 'FAIR_QUEUE_PENDING'
         | 'NO_ELIGIBLE_WAITER'
         | 'SLOT_POOL_EXHAUSTED'
         | 'TENANT_CEILING_EXCEEDED';
@@ -277,6 +278,24 @@ interface InternalLeaseRow {
   status: 'active' | 'released' | 'fenced';
   expiresAtMs: number;
   fencedReason: string | null;
+}
+
+// Used under the same pool lock as expiry and admission. Waiters at their
+// tenant ceiling must not leave otherwise available slots idle.
+const ELIGIBLE_QUEUE_SQL = `SELECT 1 FROM agent_os_fleet_wait_queue q
+  JOIN agent_os_fleet_tenants t ON t.pool_id=q.pool_id AND t.tenant_id=q.tenant_id
+  WHERE q.pool_id=? AND q.status='queued' AND NOT t.revoked
+    AND t.max_slots > (SELECT COUNT(*) FROM agent_os_fleet_slot_leases l
+      WHERE l.pool_id=q.pool_id AND l.tenant_id=q.tenant_id AND l.status='active')
+  LIMIT 1`;
+const POOL_CONFLICT_SQL = `SELECT 1 FROM agent_os_fleet_slot_leases
+  WHERE pool_id=? AND status='active' AND slot_index >= ? LIMIT 1`;
+const TENANT_USAGE_SQL = `SELECT COUNT(*) AS used FROM agent_os_fleet_slot_leases
+  WHERE pool_id=? AND tenant_id=? AND status='active'`;
+
+function pgParams(query: string): string {
+  let index = 0;
+  return query.replace(/\?/g, () => `$${++index}`);
 }
 
 function validatePosInt(n: number): boolean {
@@ -378,12 +397,19 @@ export function assertMigrationCompositorCredentialBoundary(input: {
     throw new Error('MIGRATION_AUTH_REQUIRED: Paired-node migration transport requires explicit authentication.');
   }
   const compUrl = new URL(input.compositorEndpointUrl);
+  const credential = migToken.replace(/^Bearer\s+/i, '');
+  const migUrl = new URL(input.migrationEndpointUrl);
+  for (const endpoint of [migUrl, compUrl]) {
+    if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password) {
+      throw new Error('INVALID_TRANSPORT_ENDPOINT');
+    }
+  }
+  if (decodeURIComponent(compUrl.href).includes(credential)) throw new Error('MIGRATION_CREDENTIAL_LEAK_TO_COMPOSITOR');
   const host = compUrl.hostname.toLowerCase();
   const isLoopback = host === '127.0.0.1' || host === '::1' || host === '[::1]' || host === 'localhost';
   if (!isLoopback) {
     throw new Error(`COMPOSITOR_NON_LOOPBACK_FORBIDDEN: Node-local compositor must remain loopback-bound, got "${host}".`);
   }
-  const migUrl = new URL(input.migrationEndpointUrl);
   if (migUrl.origin === compUrl.origin) {
     throw new Error('TRANSPORT_ORIGIN_COLLISION: Paired-node migration transport and node-local compositor must stay distinct.');
   }
@@ -391,7 +417,8 @@ export function assertMigrationCompositorCredentialBoundary(input: {
     const lowerK = k.toLowerCase();
     const val = String(v ?? '');
     if (
-      val.includes(migToken) ||
+      val.includes(credential) ||
+      lowerK.startsWith('x-aos-') ||
       lowerK.includes('migration') ||
       lowerK === 'x-paired-node-token' ||
       lowerK === 'x-migration-key'
@@ -430,6 +457,7 @@ export class SqliteFleetFairnessPlane implements FleetFairnessPlane {
 
   constructor(dbPath: string) {
     if (dbPath !== ':memory:') {
+      if (existsSync(`${dbPath}.v5-migration.lock`)) throw Error('Hosted migration or restore in progress.');
       mkdirSync(dirname(dbPath), { recursive: true });
     }
     this.db = openDatabaseSync(dbPath);
@@ -469,6 +497,9 @@ export class SqliteFleetFairnessPlane implements FleetFairnessPlane {
     }
     const now = new Date().toISOString();
     this.withTx(() => {
+      if (this.db.prepare(POOL_CONFLICT_SQL).get(input.poolId.trim(), input.globalMaxSlots)) {
+        throw new Error('POOL_RESIZE_CONFLICT');
+      }
       this.db
         .prepare(
           `INSERT INTO agent_os_fleet_pools (pool_id, global_max_slots, scheduling_round, updated_at)
@@ -491,6 +522,8 @@ export class SqliteFleetFairnessPlane implements FleetFairnessPlane {
     }
     const now = new Date().toISOString();
     this.withTx(() => {
+      const usage = this.db.prepare(TENANT_USAGE_SQL).get(policy.poolId.trim(), policy.tenantId.trim());
+      if (Number(usage?.used) > policy.maxSlots) throw new Error('TENANT_RESIZE_CONFLICT');
       this.db
         .prepare(
           `INSERT INTO agent_os_fleet_tenants
@@ -664,7 +697,7 @@ export class SqliteFleetFairnessPlane implements FleetFairnessPlane {
         .run(leaseId, input.poolId, freeSlot, pick.winner.tenantId, pick.waiter.actorId, input.schedulerId, leaseEpoch, expiresAtMs, nowIso);
 
       // Update deficit credits & wait_rounds for every eligible tenant
-      const costUnit = Math.max(...tenants.map((t) => t.weight), 1) + 1;
+      const costUnit = tenants.reduce((sum, t) => sum + (pick.eligibleTenantIds.has(t.tenantId) ? t.weight : 0), 0);
       for (const t of tenants) {
         if (!pick.eligibleTenantIds.has(t.tenantId)) continue;
         if (t.tenantId === pick.winner.tenantId) {
@@ -748,6 +781,10 @@ export class SqliteFleetFairnessPlane implements FleetFairnessPlane {
         return { ok: false, status: 429, code: 'SLOT_POOL_EXHAUSTED', error: 'Global worker-slot ceiling reached.' };
       }
 
+      if (this.db.prepare(ELIGIBLE_QUEUE_SQL).get(input.poolId)) {
+        return { ok: false, status: 429, code: 'FAIR_QUEUE_PENDING', error: 'Dispatch eligible queued work first.' };
+      }
+
       const nowIso = new Date().toISOString();
       const nextRound = Number(pool.scheduling_round) + 1;
       const maxEpochRow = this.db
@@ -793,11 +830,12 @@ export class SqliteFleetFairnessPlane implements FleetFairnessPlane {
     });
   }
 
-  async releaseSlot(input: { poolId: string; leaseId: string }): Promise<{ ok: boolean; released: boolean }> {
+  async releaseSlot(input: { poolId: string; leaseId: string; schedulerId?: string }): Promise<{ ok: boolean; released: boolean }> {
     return this.withTx(() => {
       const res = this.db
-        .prepare(`UPDATE agent_os_fleet_slot_leases SET status = 'released', updated_at = ? WHERE pool_id = ? AND lease_id = ? AND status = 'active'`)
-        .run(new Date().toISOString(), input.poolId, input.leaseId);
+        .prepare(`UPDATE agent_os_fleet_slot_leases SET status = 'released', updated_at = ? WHERE pool_id = ? AND lease_id = ? AND status = 'active'
+          AND (? IS NULL OR scheduler_id = ?)`)
+        .run(new Date().toISOString(), input.poolId, input.leaseId, input.schedulerId ?? null, input.schedulerId ?? null);
       return { ok: true, released: Number(res.changes ?? 0) > 0 };
     });
   }
@@ -952,7 +990,7 @@ export class PostgresFleetFairnessPlane implements FleetFairnessPlane {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [computePgAdvisoryLockKey(`fleet_fairness:${lockScope}`)]);
+      await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [computePgAdvisoryLockKey(`fleet_fairness:${lockScope.trim()}`)]);
       const result = await fn(client);
       await client.query('COMMIT');
       return result;
@@ -982,6 +1020,9 @@ export class PostgresFleetFairnessPlane implements FleetFairnessPlane {
       throw new Error('INVALID_POOL_CONFIG');
     }
     await this.withTx(input.poolId, async (client) => {
+      if ((await client.query(pgParams(POOL_CONFLICT_SQL), [input.poolId.trim(), input.globalMaxSlots])).rows.length) {
+        throw new Error('POOL_RESIZE_CONFLICT');
+      }
       await client.query(
         `INSERT INTO agent_os_fleet_pools (pool_id, global_max_slots, scheduling_round, updated_at)
          VALUES ($1, $2, 0, NOW())
@@ -1002,6 +1043,8 @@ export class PostgresFleetFairnessPlane implements FleetFairnessPlane {
       throw new Error('INVALID_TENANT_POLICY');
     }
     await this.withTx(policy.poolId, async (client) => {
+      const usage = (await client.query(pgParams(TENANT_USAGE_SQL), [policy.poolId.trim(), policy.tenantId.trim()])).rows[0];
+      if (Number(usage?.used) > policy.maxSlots) throw new Error('TENANT_RESIZE_CONFLICT');
       await client.query(
         `INSERT INTO agent_os_fleet_tenants
            (pool_id, tenant_id, max_slots, weight, max_wait_rounds, revoked, revoked_at, deficit_credits, wait_rounds, grants_count, policy_epoch, updated_at)
@@ -1169,7 +1212,7 @@ export class PostgresFleetFairnessPlane implements FleetFairnessPlane {
         [leaseId, input.poolId, freeSlot, pick.winner.tenantId, pick.waiter.actorId, input.schedulerId, leaseEpoch, expiresAtMs],
       );
 
-      const costUnit = Math.max(...tenants.map((t) => t.weight), 1) + 1;
+      const costUnit = tenants.reduce((sum, t) => sum + (pick.eligibleTenantIds.has(t.tenantId) ? t.weight : 0), 0);
       for (const t of tenants) {
         if (!pick.eligibleTenantIds.has(t.tenantId)) continue;
         if (t.tenantId === pick.winner.tenantId) {
@@ -1258,6 +1301,10 @@ export class PostgresFleetFairnessPlane implements FleetFairnessPlane {
         return { ok: false, status: 429, code: 'SLOT_POOL_EXHAUSTED', error: 'Global worker-slot ceiling reached.' };
       }
 
+      if ((await client.query(pgParams(ELIGIBLE_QUEUE_SQL), [input.poolId])).rows.length) {
+        return { ok: false, status: 429, code: 'FAIR_QUEUE_PENDING', error: 'Dispatch eligible queued work first.' };
+      }
+
       const nextRound = Number(pRes.rows[0]!.scheduling_round) + 1;
       const epRes = await client.query(
         'SELECT COALESCE(MAX(lease_epoch), 0) AS max_epoch FROM agent_os_fleet_slot_leases WHERE pool_id = $1 AND slot_index = $2',
@@ -1304,11 +1351,12 @@ export class PostgresFleetFairnessPlane implements FleetFairnessPlane {
     });
   }
 
-  async releaseSlot(input: { poolId: string; leaseId: string }): Promise<{ ok: boolean; released: boolean }> {
+  async releaseSlot(input: { poolId: string; leaseId: string; schedulerId?: string }): Promise<{ ok: boolean; released: boolean }> {
     return this.withTx(input.poolId, async (client) => {
       const res = await client.query(
-        `UPDATE agent_os_fleet_slot_leases SET status = 'released', updated_at = NOW() WHERE pool_id = $1 AND lease_id = $2 AND status = 'active' RETURNING lease_id`,
-        [input.poolId, input.leaseId],
+        `UPDATE agent_os_fleet_slot_leases SET status = 'released', updated_at = NOW() WHERE pool_id = $1 AND lease_id = $2 AND status = 'active'
+          AND ($3::text IS NULL OR scheduler_id = $3) RETURNING lease_id`,
+        [input.poolId, input.leaseId, input.schedulerId ?? null],
       );
       return { ok: true, released: res.rows.length > 0 };
     });

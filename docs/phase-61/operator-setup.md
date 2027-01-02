@@ -28,14 +28,20 @@
 
 - Configure global pool capacity (`globalMaxSlots`), per-tenant ceilings (`maxSlots`), and scheduling weights (`weight`) plus a maximum wait bound (`maxWaitRounds`) for eligible tenants.
 - **PostgreSQL 16+:** Uses transactional `pg_advisory_xact_lock` + `SELECT ... FOR UPDATE` inside `agent_os_fleet_*` tables (verified live in CI `postgres-governance` with `AGENT_OS_REQUIRE_LIVE_POSTGRES=1`).
-- **SQLite WAL `v5`:** Persists identical fairness tables (`fleet_fairness_pools`, `fleet_tenant_policies`, `fleet_slot_leases`, `fleet_fairness_rounds`) alongside legacy tables.
+- **SQLite WAL `v5`:** Persists identical fairness tables (`agent_os_fleet_pools`, `agent_os_fleet_tenants`, `agent_os_fleet_wait_queue`, `agent_os_fleet_slot_leases`) alongside legacy tables.
 - **Migration Credential Separation:** Paired-node migration uses dedicated mutual-Ed25519 paired-node transport credentials (`docs/phase-51/operator-setup.md`). Local `agent-os serve-local` instances run strictly on each host's loopback interface and MUST NEVER be granted paired-node migration credentials.
+
+- Direct admissions yield to eligible waiters. Drain active leases before reducing a pool or tenant limit that they would exceed. The scheduler rejects such changes. A supplied scheduler ID must match the lease on release.
+- Actor restore is opt-in. Provision the destination independently with a one-time `claimActorRestore` grant for the exact serialized envelope digest, approved project and tenant, empty destination path, generation floor, policy and keys. Consume the grant atomically. A failed transfer requires reconciliation before a fresh grant. Use `restoreActor` with an approved registry and fresh worker ticket. The production CLI does not provision those grants automatically.
+- In Process Flow, load the slot and swarm snapshots to see recent migrations and recorded runs. Hosted shows counts. Desktop also shows the last hop and queries the node-local compositor. Live model runs and scripted runs are counted separately.
 
 ---
 
 ## 3. Atomic `SQLite WAL v3/v4 → v5` Migration & Rollback Safety
 
-- Before mutating a `v3` or `v4` SQLite WAL store, the migrator quiesces writers, checkpoints committed WAL frames, writes an exclusive SHA-256-verified backup outside any Git checkout (`0o700`/`0o600`, refusing symlinks and hardlinks), migrates atomically inside a staged/transactional flow (`v3 → v4 → v5` or `v4 → v5`), and verifies legacy rows, owners, roles, decisions, outbox attempts, reservations, and paused actors before committing.
+- Schedule maintenance and stop workers. Use the exported `migrateHostedSqliteToV5` helper explicitly on an absolute path outside a checkout. Retain the resulting backup and its digest separately. A busy WAL checkpoint requires a retry after connections drain.
+- The helper verifies the staged schema and outbox count, then publishes the changes in a transaction on the original SQLite handle. Existing project, decision, ownership, balance and paused actor data stay in place. The same verified backup path covers already-v5 stores with outstanding WAL frames.
 - Future (`schema_version > 5`) or inconsistent layouts fail closed prior to any write.
-- Any injected or real fault before/after durable steps rolls back atomically to the verified backup.
+- All ten injected upgrade faults are before the commit boundary. An error after the schema marker changes still rolls the transaction back. After a committed upgrade, close all connections before an explicit `restoreHostedSqliteFromBackup` with `expectedBackupSha256`.
+- Each restore advances the epoch beyond both the live and backed-up values. It retires active leases and pending waiters. Reconcile the affected lobby's external operations before resuming work. A filesystem restore cannot undo a remote action.
 - Restoring a backup enforces `409 RECONCILIATION_REQUIRED` on in-flight external actions and explicitly reports `dbRestoreDoesNotReverseExternalActions: true`.

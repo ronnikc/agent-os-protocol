@@ -153,9 +153,9 @@ interface DatabaseSyncLike {
 
 const require = createRequire(import.meta.url);
 
-function openDatabaseSync(dbPath: string): DatabaseSyncLike {
-  const mod = require('node:sqlite') as { DatabaseSync: new (path: string) => DatabaseSyncLike };
-  return new mod.DatabaseSync(dbPath);
+function openDatabaseSync(dbPath: string, readOnly = false): DatabaseSyncLike {
+  const mod = require('node:sqlite') as { DatabaseSync: new (path: string, opts: { readOnly: boolean }) => DatabaseSyncLike };
+  return new mod.DatabaseSync(dbPath, { readOnly });
 }
 
 function sha256Buffer(buf: Buffer): string {
@@ -240,65 +240,70 @@ const REQUIRED_V5_TABLES = [
  */
 export function inspectHostedSqliteStore(dbPath: string): HostedSqliteInspection {
   assertSafeLocalPathOutsideCheckout(dbPath, false);
-  const db = openDatabaseSync(dbPath);
+  const db = openDatabaseSync(dbPath, true);
   try {
-    const tableNames = listTables(db);
-    const tSet = new Set(tableNames);
-    const hasV3Tables = REQUIRED_V3_TABLES.every((t) => tSet.has(t));
-    const hasV5Tables = REQUIRED_V5_TABLES.every((t) => tSet.has(t));
-
-    let schemaVersion = 0;
-    let sessionEpoch = 1;
-    if (tSet.has('kv_snapshots')) {
-      const svRow = db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('schema_version');
-      if (svRow && typeof svRow.json === 'string') {
-        const parsed = Number.parseInt(svRow.json, 10);
-        if (Number.isFinite(parsed)) schemaVersion = parsed;
-      }
-      const epRow = db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('session_epoch');
-      if (epRow && typeof epRow.json === 'string') {
-        const parsed = Number.parseInt(epRow.json, 10);
-        if (Number.isFinite(parsed) && parsed >= 1) sessionEpoch = parsed;
-      }
-    }
-
-    const outboxCount = tSet.has('project_dispatch_outbox')
-      ? Number(db.prepare('SELECT COUNT(*) AS c FROM project_dispatch_outbox').get()?.c ?? 0)
-      : 0;
-    const pausedActorCount = tSet.has('fleet_paused_actors')
-      ? Number(db.prepare('SELECT COUNT(*) AS c FROM fleet_paused_actors').get()?.c ?? 0)
-      : 0;
-
-    let consistent = true;
-    let inconsistencyReason: string | null = null;
-    if (!hasV3Tables) {
-      consistent = false;
-      inconsistencyReason = 'Missing required core v3 hosted tables.';
-    } else if (schemaVersion === 5 && !hasV5Tables) {
-      consistent = false;
-      inconsistencyReason = 'schema_version claims 5 but required v5 fleet tables are absent.';
-    } else if (schemaVersion > 5) {
-      consistent = false;
-      inconsistencyReason = `Unsupported future schema_version ${schemaVersion} (> 5).`;
-    } else if (schemaVersion < 3) {
-      consistent = false;
-      inconsistencyReason = `Unsupported legacy schema_version ${schemaVersion} (< 3).`;
-    }
-
-    return {
-      schemaVersion,
-      tableNames,
-      hasV3Tables,
-      hasV5Tables,
-      sessionEpoch,
-      outboxCount,
-      pausedActorCount,
-      consistent,
-      inconsistencyReason,
-    };
+    return inspectConnection(db);
   } finally {
     db.close();
   }
+}
+
+function inspectConnection(db: DatabaseSyncLike): HostedSqliteInspection {
+  const tableNames = listTables(db);
+  const tSet = new Set(tableNames);
+  const hasV3Tables = REQUIRED_V3_TABLES.every((t) => tSet.has(t));
+  const hasV5Tables = REQUIRED_V5_TABLES.every((t) => tSet.has(t));
+
+  let schemaVersion = 0;
+  let sessionEpoch = 1;
+  if (tSet.has('kv_snapshots')) {
+    const svRow = db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('schema_version');
+    if (svRow && typeof svRow.json === 'string') {
+      if (/^[1-9]\d*$/.test(svRow.json) && Number.isSafeInteger(Number(svRow.json))) schemaVersion = Number(svRow.json);
+    }
+    const epRow = db.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('session_epoch');
+    if (epRow) {
+      sessionEpoch = Number(epRow.json);
+      if (!/^[1-9]\d*$/.test(String(epRow.json)) || !Number.isSafeInteger(sessionEpoch)) {
+        throw new SqliteV5MigrationError('INCONSISTENT_SCHEMA_LAYOUT', 'Invalid session epoch.', 400);
+      }
+    }
+  }
+
+  const outboxCount = tSet.has('project_dispatch_outbox')
+    ? Number(db.prepare('SELECT COUNT(*) AS c FROM project_dispatch_outbox').get()?.c ?? 0)
+    : 0;
+  const pausedActorCount = tSet.has('fleet_paused_actors')
+    ? Number(db.prepare('SELECT COUNT(*) AS c FROM fleet_paused_actors').get()?.c ?? 0)
+    : 0;
+
+  let consistent = true;
+  let inconsistencyReason: string | null = null;
+  if (!hasV3Tables) {
+    consistent = false;
+    inconsistencyReason = 'Missing required core v3 hosted tables.';
+  } else if (schemaVersion === 5 && !hasV5Tables) {
+    consistent = false;
+    inconsistencyReason = 'schema_version claims 5 but required v5 fleet tables are absent.';
+  } else if (schemaVersion > 5) {
+    consistent = false;
+    inconsistencyReason = `Unsupported future schema_version ${schemaVersion} (> 5).`;
+  } else if (schemaVersion < 3) {
+    consistent = false;
+    inconsistencyReason = `Unsupported legacy schema_version ${schemaVersion} (< 3).`;
+  }
+
+  return {
+    schemaVersion,
+    tableNames,
+    hasV3Tables,
+    hasV5Tables,
+    sessionEpoch,
+    outboxCount,
+    pausedActorCount,
+    consistent,
+    inconsistencyReason,
+  };
 }
 
 /**
@@ -339,44 +344,62 @@ export function initializeFreshV5HostedSqliteStore(dbPath: string): HostedSqlite
   return inspectHostedSqliteStore(dbPath);
 }
 
-function classifyLegacyOutboxPayload(payloadJson: string): {
-  updatedJson: string;
-  isLegacyWorkerReported: boolean;
-  needsReconciliation: boolean;
-  nextStatus: string;
-} {
-  let obj: Record<string, unknown>;
-  try {
-    obj = JSON.parse(payloadJson) as Record<string, unknown>;
-  } catch {
-    return { updatedJson: payloadJson, isLegacyWorkerReported: false, needsReconciliation: false, nextStatus: 'failed' };
-  }
-  const currentProv = obj.verification_provenance;
-  const verifiedPassed = obj.verified_tests_passed === true;
-  const verdictDigest = typeof obj.verificationVerdictDigest === 'string' ? obj.verificationVerdictDigest : '';
-  let nextProv: string;
-  if (currentProv === 'aos_verified' && verifiedPassed && /^[0-9a-f]{64}$/i.test(verdictDigest)) {
-    nextProv = 'aos_verified';
-  } else if (verifiedPassed || currentProv === 'legacy_worker_reported') {
-    nextProv = 'legacy_worker_reported';
-  } else {
-    nextProv = 'unverified';
-  }
+// The live store checks payload flags in updateProjectOutboxCas. Keep the indexed
+// status and revision consistent with the same fence used by bucket recovery.
+function reconcileOutbox(db: DatabaseSyncLike, restoring: boolean, reason?: string) {
+  const ids: string[] = [];
+  const byLobby = new Map<string, string[]>();
+  let legacy = 0;
+  const terminal = new Set(['completed', 'failed', 'cancelled']);
+  const inflight = new Set(['active', 'publishing', 'in_review', 'reconciliation_required']);
+  const rows = db.prepare(`SELECT operation_id, lobby_id, assignment_revision, status, payload
+    FROM project_dispatch_outbox ORDER BY operation_id`).all();
+  const update = db.prepare(`UPDATE project_dispatch_outbox SET status=?, assignment_revision=?, payload=?,
+    updated_at=? WHERE operation_id=?`);
+  for (const row of rows) {
+    const id = String(row.operation_id);
+    const invalid = new SqliteV5MigrationError('INCONSISTENT_SCHEMA_LAYOUT', `Invalid outbox row ${id}.`, 400);
+    let op: Record<string, unknown>;
+    try {
+      op = JSON.parse(String(row.payload));
+    } catch {
+      throw invalid;
+    }
+    if (!op || typeof op.status !== 'string' || !op.status || (op.operation_id ?? op.operationId ?? id) !== id) throw invalid;
+    const revision = Math.max(Number(row.assignment_revision), Number(op.assignment_revision ?? 0));
+    if (!Number.isSafeInteger(revision + 1) || revision < 0) throw invalid;
 
-  const rawStatus = String(obj.status ?? '');
-  const needsReconciliation = rawStatus === 'active' || rawStatus === 'publishing' || rawStatus === 'reconciliation_required';
-  const nextStatus = rawStatus === 'active' || rawStatus === 'publishing' ? 'reconciliation_required' : rawStatus || 'queued';
-  obj.verification_provenance = nextProv;
-  if (rawStatus === 'active' || rawStatus === 'publishing') {
-    obj.status = 'reconciliation_required';
-    obj.reconciliationReason = 'Migrated while external action was in-flight; reconcile external state before retrying.';
+    const provenance = op.verification_provenance;
+    const relabel = !restoring && provenance == null && op.verified_tests_passed === true;
+    if (relabel) op.verification_provenance = 'legacy_worker_reported';
+    if (op.verification_provenance === 'legacy_worker_reported') legacy++;
+    const fence = op.reconciliation_required === true || op.blocked_reason === 'reconciliation_required' ||
+      [String(row.status), op.status].some(status => restoring ? !terminal.has(status) : inflight.has(status));
+    if (!fence && row.status !== op.status) throw invalid;
+    if (!fence && !relabel) continue;
+    const updatedAt = new Date().toISOString();
+    if (fence) {
+      ids.push(id);
+      const lobby = String(row.lobby_id);
+      const own = byLobby.get(lobby) ?? [];
+      own.push(id);
+      byLobby.set(lobby, own);
+      Object.assign(op, {
+        status: 'blocked', reconciliation_required: true, blocked_reason: 'reconciliation_required',
+        assignment_revision: revision + 1, lease_token: `fenced_${randomUUID()}`, updated_at: updatedAt,
+        reconciliationReason: reason ?? 'Reconcile external actions before retrying.',
+      });
+    }
+    update.run(op.status, fence ? revision + 1 : row.assignment_revision, JSON.stringify(op), updatedAt, id);
   }
-  return {
-    updatedJson: JSON.stringify(obj),
-    isLegacyWorkerReported: nextProv === 'legacy_worker_reported',
-    needsReconciliation,
-    nextStatus,
-  };
+  return { ids, legacy, byLobby };
+}
+
+function checkpoint(db: DatabaseSyncLike): void {
+  const result = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+  if (Number(result?.busy) !== 0) {
+    throw new SqliteV5MigrationError('CONCURRENT_MIGRATION_IN_PROGRESS', 'Checkpoint busy. Stop active writers and readers.', 409);
+  }
 }
 
 /**
@@ -417,6 +440,7 @@ export function migrateHostedSqliteToV5(
   };
 
   let stagingPath: string | null = null;
+  let source: DatabaseSyncLike | undefined;
   try {
     // 1. Inspect source BEFORE any writes
     const inspection = inspectHostedSqliteStore(dbPath);
@@ -433,6 +457,15 @@ export function migrateHostedSqliteToV5(
         inspection.inconsistencyReason ?? 'Inconsistent database schema layout.',
         400,
       );
+    }
+    // Include every committed WAL frame, even for an already-v5 backup. Hold
+    // SQLite's write reservation through staging, verification and commit.
+    source = openDatabaseSync(dbPath);
+    checkpoint(source);
+    source.exec('BEGIN IMMEDIATE');
+    if ((lstatSync(`${dbPath}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0 ||
+        JSON.stringify(inspectConnection(source)) !== JSON.stringify(inspection)) {
+      throw new SqliteV5MigrationError('CONCURRENT_MIGRATION_IN_PROGRESS', 'Source changed during checkpoint. Retry offline.', 409);
     }
     if (inspection.schemaVersion === 5) {
       // Idempotent already-v5 verified inspection
@@ -458,16 +491,6 @@ export function migrateHostedSqliteToV5(
         reconciliationRequiredOperationIds: [],
         dbRestoreDoesNotReverseExternalActions: true,
       };
-    }
-
-    // 2. Quiesce & checkpoint committed WAL frames into main DB file so backup is 100% consistent
-    {
-      const srcDb = openDatabaseSync(dbPath);
-      try {
-        srcDb.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-      } finally {
-        srcDb.close();
-      }
     }
 
     maybeFault('before_backup');
@@ -500,49 +523,19 @@ export function migrateHostedSqliteToV5(
     try {
       stageDb.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
 
-      // 4a. If starting at v3, run verified intermediate v4 reconciliation first
+      // Both upgrade paths must actually fence in-flight actions.
+      if (inspection.schemaVersion === 3) maybeFault('before_stage_v4');
+      stageDb.exec('BEGIN IMMEDIATE');
+      const reconciled = reconcileOutbox(stageDb, false);
+      legacyWorkerReportedCount = reconciled.legacy;
+      for (const id of reconciled.ids) reconciliationRequiredOperationIds.push(id);
       if (inspection.schemaVersion === 3) {
-        maybeFault('before_stage_v4');
-        stageDb.exec('BEGIN IMMEDIATE');
-        try {
-          const outboxRows = stageDb
-            .prepare('SELECT operation_id, status, payload FROM project_dispatch_outbox ORDER BY operation_id ASC')
-            .all();
-          const nowIso = new Date().toISOString();
-          for (const r of outboxRows) {
-            const opId = String(r.operation_id);
-            const res = classifyLegacyOutboxPayload(String(r.payload ?? '{}'));
-            if (res.isLegacyWorkerReported) legacyWorkerReportedCount += 1;
-            if (res.needsReconciliation) reconciliationRequiredOperationIds.push(opId);
-            stageDb
-              .prepare('UPDATE project_dispatch_outbox SET status = ?, payload = ?, updated_at = ? WHERE operation_id = ?')
-              .run(res.nextStatus, res.updatedJson, nowIso, opId);
-          }
-          stageDb
-            .prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
-            .run('schema_version', '4', nowIso);
-          stageDb.exec('COMMIT');
-        } catch (err) {
-          try {
-            stageDb.exec('ROLLBACK');
-          } catch {
-            // ignore
-          }
-          throw err;
-        }
+        stageDb.prepare('UPDATE kv_snapshots SET json=?, updated_at=? WHERE key=?')
+          .run('4', new Date().toISOString(), 'schema_version');
         intermediateV4Applied = true;
-        maybeFault('after_stage_v4');
-      } else {
-        // Already v4: scan outbox to preserve counts and legacy labels
-        const outboxRows = stageDb
-          .prepare('SELECT operation_id, status, payload FROM project_dispatch_outbox ORDER BY operation_id ASC')
-          .all();
-        for (const r of outboxRows) {
-          const res = classifyLegacyOutboxPayload(String(r.payload ?? '{}'));
-          if (res.isLegacyWorkerReported) legacyWorkerReportedCount += 1;
-          if (res.needsReconciliation) reconciliationRequiredOperationIds.push(String(r.operation_id));
-        }
       }
+      stageDb.exec('COMMIT');
+      if (intermediateV4Applied) maybeFault('after_stage_v4');
 
       // 4b. Apply v4 -> v5 migration cleanly inside staging DB
       maybeFault('before_stage_v5');
@@ -579,7 +572,7 @@ export function migrateHostedSqliteToV5(
 
       // 5. Verify staged DB thoroughly before atomic switch
       maybeFault('before_verify');
-      stageDb.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      checkpoint(stageDb);
       const integrityRow = stageDb.prepare('PRAGMA integrity_check').get();
       if (String(integrityRow?.integrity_check ?? '').toLowerCase() !== 'ok') {
         throw new SqliteV5MigrationError('INCONSISTENT_SCHEMA_LAYOUT', 'Staged v5 DB failed PRAGMA integrity_check.', 500);
@@ -607,10 +600,29 @@ export function migrateHostedSqliteToV5(
     if (!readFileSync(dbPath).equals(originalBytes)) {
       throw new SqliteV5MigrationError('BACKUP_INTEGRITY_MISMATCH', 'Source database changed concurrently during migration.', 409);
     }
-    removeWalSidecars(dbPath);
-    renameSync(stagingPath, dbPath);
-    stagingPath = null;
+    // Publish the verified changes through the original database handle. A
+    // rename would detach existing WAL clients. Close rolls back any fault,
+    // including a fault after switching the schema marker but before COMMIT.
+    source.prepare('ATTACH DATABASE ? AS candidate').run(stagingPath);
+    source.exec(SQLITE_V5_EXTRA_TABLES_SQL);
+    source.exec(`
+      UPDATE main.project_dispatch_outbox AS original
+        SET (status, assignment_revision, payload, updated_at) =
+          (staged.status, staged.assignment_revision, staged.payload, staged.updated_at)
+        FROM candidate.project_dispatch_outbox AS staged
+        WHERE staged.operation_id = original.operation_id AND staged.payload <> original.payload;
+      INSERT INTO main.v5_migration_ledger SELECT * FROM candidate.v5_migration_ledger
+        WHERE migration_id NOT IN (SELECT migration_id FROM main.v5_migration_ledger);
+      UPDATE main.kv_snapshots SET json='5', updated_at=(SELECT updated_at FROM candidate.kv_snapshots WHERE key='schema_version')
+        WHERE key='schema_version';
+    `);
     maybeFault('after_atomic_switch');
+    const published = inspectConnection(source);
+    if (!published.consistent || published.schemaVersion !== 5 || published.outboxCount !== preservedOutboxCount ||
+        source.prepare('SELECT * FROM candidate.project_dispatch_outbox EXCEPT SELECT * FROM main.project_dispatch_outbox LIMIT 1').get()) {
+      throw new SqliteV5MigrationError('BACKUP_INTEGRITY_MISMATCH', 'Published rows differ from the verified stage.', 500);
+    }
+    source.exec('COMMIT');
 
     return {
       migrated: true,
@@ -627,6 +639,7 @@ export function migrateHostedSqliteToV5(
       dbRestoreDoesNotReverseExternalActions: true,
     };
   } finally {
+    source?.close();
     if (stagingPath) {
       rmSync(stagingPath, { force: true });
       removeWalSidecars(stagingPath);
@@ -646,7 +659,7 @@ export function migrateHostedSqliteToV5(
  * - Refuses unverified or corrupted backups BEFORE modifying the live store.
  * - Rotates `session_epoch` (`execution_epoch += 1`), fencing all prior active leases & sessions.
  * - Marks every in-flight outbox attempt `reconciliation_required` and persists explicit
- *   `restore_reconciliation_states` across restarts (`409 RECONCILIATION_REQUIRED` on blind retry).
+ *   per-lobby recovery items across restarts (`409 RECONCILIATION_REQUIRED` on blind retry).
  * - Always emits `dbRestoreDoesNotReverseExternalActions: true`.
  */
 export function restoreHostedSqliteFromBackup(
@@ -676,137 +689,145 @@ export function restoreHostedSqliteFromBackup(
     throw new SqliteV5MigrationError('BACKUP_INTEGRITY_MISMATCH', 'Backup SHA-256 does not match caller expected digest.', 400);
   }
 
-  // Stage restore into temp file first so live DB is never half-written
-  const stagingRestore = `${dbPath}.restore-${randomUUID()}.sqlite`;
-  writeExclusiveFile(stagingRestore, backupBytes);
-
-  let priorSessionEpoch = 1;
-  let newSessionEpoch = 2;
-  let fencedLeaseCount = 0;
-  const reconciliationRequiredOperationIds: string[] = [];
-
+  const lockPath = `${dbPath}.v5-migration.lock`;
+  const token = Buffer.from(`${process.pid}:${randomUUID()}\n`);
   try {
-    const rDb = openDatabaseSync(stagingRestore);
+    writeExclusiveFile(lockPath, token);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    throw new SqliteV5MigrationError('CONCURRENT_MIGRATION_IN_PROGRESS', 'Migration or restore already running.', 409);
+  }
+  let liveEpoch = 0;
+  let live: DatabaseSyncLike | undefined;
+  try {
+    if (existsSync(dbPath)) {
+      live = openDatabaseSync(dbPath);
+      live.exec('PRAGMA locking_mode=EXCLUSIVE');
+      const current = inspectConnection(live);
+      if (!current.consistent) throw new SqliteV5MigrationError('INCONSISTENT_SCHEMA_LAYOUT', 'Invalid live store.', 409);
+      // Restore replaces the file. Require all other connections to be closed.
+      live.exec('BEGIN EXCLUSIVE; COMMIT');
+      checkpoint(live);
+      liveEpoch = inspectConnection(live).sessionEpoch;
+    }
+    return stageRestore();
+  } finally {
+    live?.close();
+    if (existsSync(lockPath) && readFileSync(lockPath).equals(token)) unlinkSync(lockPath);
+  }
+
+  function stageRestore(): SqliteV5RestoreResult {
+    // Stage restore into temp file first so live DB is never half-written
+    const stagingRestore = `${dbPath}.restore-${randomUUID()}.sqlite`;
+    writeExclusiveFile(stagingRestore, backupBytes);
+
+    let priorSessionEpoch = 1;
+    let newSessionEpoch = 2;
+    let fencedLeaseCount = 0;
+    const reconciliationRequiredOperationIds: string[] = [];
+
     try {
-      rDb.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
-      const tables = new Set(listTables(rDb));
-      if (!tables.has('kv_snapshots')) {
-        throw new SqliteV5MigrationError('INCONSISTENT_SCHEMA_LAYOUT', 'Backup lacks kv_snapshots table.', 400);
-      }
+      const backup = inspectHostedSqliteStore(stagingRestore);
+      if (!backup.consistent) throw new SqliteV5MigrationError('INCONSISTENT_SCHEMA_LAYOUT', 'Invalid backup layout.', 400);
+      const rDb = openDatabaseSync(stagingRestore);
+      try {
+        rDb.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
+        const tables = new Set(listTables(rDb));
+        if (!tables.has('kv_snapshots')) {
+          throw new SqliteV5MigrationError('INCONSISTENT_SCHEMA_LAYOUT', 'Backup lacks kv_snapshots table.', 400);
+        }
 
-      rDb.exec('BEGIN IMMEDIATE');
-      const nowIso = new Date().toISOString();
-      const epRow = rDb.prepare('SELECT json FROM kv_snapshots WHERE key = ?').get('session_epoch');
-      priorSessionEpoch = epRow && typeof epRow.json === 'string' ? Math.max(1, Number.parseInt(epRow.json, 10) || 1) : 1;
-      newSessionEpoch = priorSessionEpoch + 1;
+        rDb.exec('BEGIN IMMEDIATE');
+        const nowIso = new Date().toISOString();
+        priorSessionEpoch = Math.max(backup.sessionEpoch, liveEpoch);
+        newSessionEpoch = priorSessionEpoch + 1;
+        if (!Number.isSafeInteger(newSessionEpoch)) {
+          throw new SqliteV5MigrationError('INCONSISTENT_SCHEMA_LAYOUT', 'Session epoch exhausted.', 409);
+        }
+        rDb.prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
+          .run('execution_epoch', String(newSessionEpoch), nowIso);
 
-      rDb
-        .prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
-        .run('session_epoch', String(newSessionEpoch), nowIso);
+        rDb
+          .prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
+          .run('session_epoch', String(newSessionEpoch), nowIso);
 
-      // Fence every active fleet lease & revoke pending waiters from the pre-restore epoch
-      if (tables.has('agent_os_fleet_slot_leases')) {
-        const res = rDb
-          .prepare(
-            `UPDATE agent_os_fleet_slot_leases
-               SET status = 'fenced', fenced_reason = 'RESTORE_EPOCH_ROTATED', updated_at = ?
-             WHERE status = 'active'`,
-          )
-          .run(nowIso);
-        fencedLeaseCount = Number(res.changes ?? 0);
-      }
+        // Fence every active fleet lease & revoke pending waiters from the pre-restore epoch
+        if (tables.has('agent_os_fleet_slot_leases')) {
+          const res = rDb
+            .prepare(
+              `UPDATE agent_os_fleet_slot_leases
+                 SET status = 'fenced', fenced_reason = 'RESTORE_EPOCH_ROTATED', updated_at = ?
+               WHERE status = 'active'`,
+            )
+            .run(nowIso);
+          fencedLeaseCount = Number(res.changes ?? 0);
+        }
 
-      // Mark in-flight outbox attempts reconciliation_required
-      const unresolvedItems: Array<{
-        itemId: string;
-        kind: string;
-        operationId: string;
-        summary: string;
-        resolvedAt: string | null;
-      }> = [];
-      if (tables.has('project_dispatch_outbox')) {
-        const rows = rDb
-          .prepare('SELECT operation_id, status, payload FROM project_dispatch_outbox ORDER BY operation_id ASC')
-          .all();
-        for (const r of rows) {
-          const opId = String(r.operation_id);
-          const st = String(r.status ?? '');
-          if (st === 'active' || st === 'publishing' || st === 'reconciliation_required') {
-            reconciliationRequiredOperationIds.push(opId);
-            const parsed = JSON.parse(String(r.payload ?? '{}')) as Record<string, unknown>;
-            parsed.status = 'reconciliation_required';
-            parsed.reconciliationReason =
-              options?.reason ?? 'Database restored from backup; reconcile external actions before retrying.';
-            rDb
-              .prepare('UPDATE project_dispatch_outbox SET status = ?, payload = ?, updated_at = ? WHERE operation_id = ?')
-              .run('reconciliation_required', JSON.stringify(parsed), nowIso, opId);
-            unresolvedItems.push({
-              itemId: `rec_${opId}`,
-              kind: 'outbox_action',
-              operationId: opId,
-              summary: `In-flight operation ${opId} requires external reconciliation after restore.`,
-              resolvedAt: null,
-            });
+        if (tables.has('agent_os_fleet_wait_queue')) {
+          rDb.exec(`UPDATE agent_os_fleet_wait_queue SET status='revoked' WHERE status='queued'`);
+        }
+        const reconciled = reconcileOutbox(rDb, true, options?.reason);
+        for (const id of reconciled.ids) reconciliationRequiredOperationIds.push(id);
+        // The HTTP write gate and recovery endpoint both look up the actual
+        // lobby ID. Never show another lobby's pending work to its operator.
+        const lobbies = new Set(reconciled.byLobby.keys());
+        const state = rDb.prepare("SELECT json FROM kv_snapshots WHERE key='state'").get();
+        if (state) {
+          const snapshot = JSON.parse(String(state.json));
+          for (const lobby of snapshot.lobbies ?? []) {
+            if (typeof lobby.id === 'string' && lobby.id) lobbies.add(lobby.id);
           }
         }
+        for (const row of rDb.prepare(`SELECT lobby_id FROM projects UNION SELECT lobby_id FROM agent_human_ownership
+          UNION SELECT lobby_id FROM project_dispatch_outbox`).all()) lobbies.add(String(row.lobby_id));
+        if (!lobbies.size) lobbies.add('global');
+        const saveBarrier = rDb.prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)');
+        for (const lobbyId of lobbies) {
+          const items: import('./bucket-snapshot.js').RestoreUnresolvedItem[] = (reconciled.byLobby.get(lobbyId) ?? [])
+            .map(id => ({ id: `outbox:${id}`, kind: 'in_flight_outbox', reason: `Reconcile external action ${id} after restore.` }));
+          if (!items.length) {
+            items.push({ id: `restore_epoch_${newSessionEpoch}`, kind: 'restored_authority',
+              reason: 'Reconcile external state before resuming dispatch.' });
+          }
+          const record: import('./bucket-snapshot.js').RestoreReconciliationState = {
+            execution_epoch: newSessionEpoch, restored_generation: null, last_verified_recovery_point: null,
+            reconciliation_required: true, dbRestoreDoesNotReverseExternalActions: true, unresolved_items: items,
+          };
+          saveBarrier.run(`restore_reconciliation:${lobbyId}`, JSON.stringify(record), nowIso);
+        }
+
+        rDb.exec('COMMIT');
+        checkpoint(rDb);
+      } catch (err) {
+        try {
+          rDb.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
+        throw err;
+      } finally {
+        rDb.close();
+        removeWalSidecars(stagingRestore);
       }
 
-      // Ensure at least one unresolved restore barrier item exists so SqliteLobbyStore enforces reconciliation_required
-      if (unresolvedItems.length === 0) {
-        unresolvedItems.push({
-          itemId: `restore_epoch_${newSessionEpoch}`,
-          kind: 'restore_epoch_barrier',
-          operationId: `epoch_${newSessionEpoch}`,
-          summary: 'Backup restored; operator must reconcile external state before resuming dispatch.',
-          resolvedAt: null,
-        });
-      }
+      live?.close();
+      live = undefined;
+      renameSync(stagingRestore, dbPath);
 
-      // Persist restore_reconciliation:global in kv_snapshots matching SqliteLobbyStore constructor invariant
-      const reconRecord = {
-        restore_id: `restore_${randomUUID()}`,
-        lobby_id: 'global',
-        execution_epoch: newSessionEpoch,
-        restored_at: nowIso,
-        backup_sha256: actualSha,
-        reconciliation_required: true,
+      return {
+        restored: true,
+        backupPath,
+        backupSha256: actualSha,
+        priorSessionEpoch,
+        newSessionEpoch,
+        fencedLeaseCount,
+        reconciliationRequiredOperationIds,
         dbRestoreDoesNotReverseExternalActions: true,
-        unresolved_items: unresolvedItems,
       };
-      rDb
-        .prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)')
-        .run('restore_reconciliation:global', JSON.stringify(reconRecord), nowIso);
-
-      rDb.exec('COMMIT');
-      rDb.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-    } catch (err) {
-      try {
-        rDb.exec('ROLLBACK');
-      } catch {
-        // ignore
-      }
-      throw err;
     } finally {
-      rDb.close();
+      rmSync(stagingRestore, { force: true });
       removeWalSidecars(stagingRestore);
     }
-
-    removeWalSidecars(dbPath);
-    renameSync(stagingRestore, dbPath);
-
-    return {
-      restored: true,
-      backupPath,
-      backupSha256: actualSha,
-      priorSessionEpoch,
-      newSessionEpoch,
-      fencedLeaseCount,
-      reconciliationRequiredOperationIds,
-      dbRestoreDoesNotReverseExternalActions: true,
-    };
-  } finally {
-    rmSync(stagingRestore, { force: true });
-    removeWalSidecars(stagingRestore);
   }
 }
 
@@ -820,11 +841,12 @@ export function assertOutboxOperationReadyToDispatch(dbPath: string, operationId
   dbRestoreDoesNotReverseExternalActions: true;
 } {
   assertSafeLocalPathOutsideCheckout(dbPath, false);
-  const db = openDatabaseSync(dbPath);
+  const db = openDatabaseSync(dbPath, true);
   try {
-    const row = db.prepare('SELECT status FROM project_dispatch_outbox WHERE operation_id = ?').get(operationId);
+    const row = db.prepare('SELECT status, payload FROM project_dispatch_outbox WHERE operation_id = ?').get(operationId);
     const st = String(row?.status ?? '');
-    if (st === 'reconciliation_required') {
+    const op = row && JSON.parse(String(row.payload));
+    if (!op || st !== op.status || st === 'reconciliation_required' || op.reconciliation_required || op.blocked_reason === 'reconciliation_required') {
       return {
         allowed: false,
         status: 409,

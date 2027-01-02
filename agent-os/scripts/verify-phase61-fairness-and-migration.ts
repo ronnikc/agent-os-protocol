@@ -88,6 +88,11 @@ async function runFairnessSuite(
     assert.equal(enqA2.ok, true);
     assert.equal(enqB.ok, true);
 
+    const bypass = await schedB.acquireSlotDirect({
+      poolId, tenantId: 'tenant-alpha', actorId: 'retry', schedulerId: 'sched-b',
+      nowMs: baseNow + round * 1000, leaseTtlMs: 30_000,
+    });
+    assert.ok(!bypass.ok && bypass.code === 'FAIR_QUEUE_PENDING', `${label}: direct retry jumped eligible work`);
     const d = await schedA.dispatchNextFairSlot({
       poolId,
       schedulerId: 'sched-a',
@@ -148,6 +153,9 @@ async function runFairnessSuite(
   });
   assert.equal(shortLease.ok, true);
   assert.ok(shortLease.ok);
+  assert.equal((await schedB.releaseSlot({
+    poolId: leasePool, leaseId: shortLease.lease.leaseId, schedulerId: 'sched-b',
+  })).released, false);
   const okBeforeExpiry = await schedB.assertActiveLease({
     poolId: leasePool,
     leaseId: shortLease.lease.leaseId,
@@ -212,6 +220,31 @@ async function runFairnessSuite(
     assert.equal(losers[0]!.code, 'SLOT_POOL_EXHAUSTED');
   }
 
+  await assert.rejects(schedA.configurePool({ poolId: leasePool, globalMaxSlots: 1 }), /POOL_RESIZE_CONFLICT/);
+  const policyPool = 'pool-weight-' + schedA.backend;
+  await schedA.configurePool({ poolId: policyPool, globalMaxSlots: 2 });
+  const policy = { poolId: policyPool, tenantId: 'high', maxSlots: 2, weight: 5, maxWaitRounds: 10 };
+  await schedA.registerTenant(policy);
+  await schedA.registerTenant({ ...policy, tenantId: 'low', weight: 2 });
+  await schedA.registerTenant({ ...policy, tenantId: 'idle', weight: 100 });
+  const admission = { poolId: policyPool, schedulerId: 'scheduler', nowMs: baseNow, leaseTtlMs: 1000 };
+  for (const actorId of ['a', 'b']) {
+    assert.ok((await schedA.acquireSlotDirect({ ...admission, tenantId: 'high', actorId })).ok);
+  }
+  await assert.rejects(schedB.registerTenant({ ...policy, maxSlots: 1 }), /TENANT_RESIZE_CONFLICT/);
+  await schedA.expireStaleLeases({ poolId: policyPool, nowMs: baseNow + 1100 });
+  let highGrants = 0;
+  for (let step = 0; step < 14; step++) {
+    for (const tenantId of ['high', 'low']) {
+      await schedA.enqueueWaiter({ poolId: policyPool, tenantId, actorId: tenantId + step });
+    }
+    const result = await schedB.dispatchNextFairSlot({ ...admission, nowMs: baseNow + 1200 });
+    assert.ok(result.ok);
+    if (result.lease.tenantId === 'high') highGrants++;
+    await schedB.releaseSlot({ poolId: policyPool, leaseId: result.lease.leaseId, schedulerId: 'scheduler' });
+  }
+  assert.equal(highGrants, 10, `${label}: idle tenant distorted 5:2 grants`);
+
   // 4. Tenant revocation immediately fences active leases, purges queued waiters & persists across restart
   const queuedBeforeRevoke = await schedA.enqueueWaiter({ poolId: leasePool, tenantId: 'tenant-1', actorId: 'actor-queued-rev' });
   assert.equal(queuedBeforeRevoke.ok, true);
@@ -271,6 +304,35 @@ async function runSqliteMigrationAndRollbackSuite(): Promise<void> {
     const freshStore = new SqliteLobbyStore(freshPath);
     assert.equal(freshStore.getStoredSchemaVersion(), 5);
     freshStore.close();
+
+    // A live v5 connection retains committed WAL frames. Busy checkpoints must
+    // fail closed and an idempotent backup must include its last commitment.
+    const writer = openRawSqlite(freshPath);
+    writer.exec("PRAGMA wal_autocheckpoint=0; INSERT INTO kv_snapshots VALUES('wal-proof','42','now'); BEGIN IMMEDIATE");
+    assert.throws(() => migrateHostedSqliteToV5(freshPath, { backupDir }), { code: 'CONCURRENT_MIGRATION_IN_PROGRESS' });
+    writer.exec('ROLLBACK');
+    const currentBackup = migrateHostedSqliteToV5(freshPath, { backupDir });
+    writer.close();
+    const backupReader = openRawSqlite(currentBackup.backupPath);
+    assert.equal(backupReader.prepare("SELECT json FROM kv_snapshots WHERE key='wal-proof'").get()?.json, '42');
+    backupReader.close();
+
+    const fleet = new SqliteFleetFairnessPlane(freshPath);
+    const job = { poolId: 'restore', tenantId: 'team', actorId: 'actor' };
+    await fleet.configurePool({ poolId: job.poolId, globalMaxSlots: 1 });
+    await fleet.registerTenant({ ...job, maxSlots: 1, maxWaitRounds: 1, weight: 1 });
+    assert.ok((await fleet.acquireSlotDirect({ ...job, schedulerId: 's', nowMs: 1, leaseTtlMs: 1000 })).ok);
+    assert.ok((await fleet.enqueueWaiter({ ...job, actorId: 'waiting' })).ok);
+    fleet.close();
+    const queuedBackup = migrateHostedSqliteToV5(freshPath, { backupDir });
+    writeFileSync(freshPath + '.v5-migration.lock', 'held');
+    assert.throws(() => restoreHostedSqliteFromBackup(freshPath, queuedBackup.backupPath), { code: 'CONCURRENT_MIGRATION_IN_PROGRESS' });
+    rmSync(freshPath + '.v5-migration.lock');
+    assert.equal(restoreHostedSqliteFromBackup(freshPath, queuedBackup.backupPath).fencedLeaseCount, 1);
+    const restoredFleet = new SqliteFleetFairnessPlane(freshPath);
+    const stale = await restoredFleet.dispatchNextFairSlot({ poolId: job.poolId, schedulerId: 's', nowMs: 2, leaseTtlMs: 1000 });
+    assert.ok(!stale.ok && stale.code === 'NO_ELIGIBLE_WAITER');
+    restoredFleet.close();
 
     // B. v3 -> v4 -> v5 migration with committed-but-uncheckpointed WAL frames + legacy_worker_reported preservation
     const v3Path = join(workDir, 'hosted-v3.sqlite');
@@ -335,10 +397,10 @@ async function runSqliteMigrationAndRollbackSuite(): Promise<void> {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run('lob_1', 'agent_coder', 'human_owner_1', 'verified', nowIso, 'human_owner_1', 1, nowIso, JSON.stringify({ lobby_id: 'lob_1', agent_id: 'agent_coder', owned_by_human_id: 'human_owner_1', ownership_status: 'verified' }));
-    rawV3.close();
+    // Keep rawV3 open through checkpoint and publication to exercise real WAL frames.
 
-    // Fault injection at EVERY pre-switch durable point leaves original v3 DB intact and untouched!
-    const preSwitchFaults: SqliteV5FaultPoint[] = [
+    // Fault injection at EVERY transactional boundary leaves original v3 DB intact and untouched!
+    const transactionFaults: SqliteV5FaultPoint[] = [
       'before_backup',
       'after_backup',
       'before_stage_v4',
@@ -348,8 +410,9 @@ async function runSqliteMigrationAndRollbackSuite(): Promise<void> {
       'before_verify',
       'after_verify',
       'before_atomic_switch',
+      'after_atomic_switch',
     ];
-    for (const fault of preSwitchFaults) {
+    for (const fault of transactionFaults) {
       assert.throws(
         () => migrateHostedSqliteToV5(v3Path, { backupDir, injectFaultAt: fault }),
         (err: unknown) => err instanceof SqliteV5MigrationError && err.code === 'INJECTED_MIGRATION_FAULT',
@@ -362,6 +425,8 @@ async function runSqliteMigrationAndRollbackSuite(): Promise<void> {
 
     // Now run full clean v3 -> v4 -> v5 migration
     const migV3Res = migrateHostedSqliteToV5(v3Path, { backupDir });
+    assert.equal(rawV3.prepare("SELECT json FROM kv_snapshots WHERE key='schema_version'").get()?.json, '5');
+    rawV3.close();
     assert.equal(migV3Res.migrated, true);
     assert.equal(migV3Res.sourceSchemaVersion, 3);
     assert.equal(migV3Res.intermediateV4Applied, true);
@@ -382,6 +447,11 @@ async function runSqliteMigrationAndRollbackSuite(): Promise<void> {
     // Verify reopened SqliteLobbyStore accepts v5 cleanly
     const reopenedV5 = new SqliteLobbyStore(v3Path);
     assert.equal(reopenedV5.getStoredSchemaVersion(), 5);
+    const assertFenced = (store: SqliteLobbyStore) => assert.rejects(
+      store.updateProjectOutboxCas('lob_1', 'proj_1', 'op_inflight_pr', 1, current => current),
+      { code: 'RECONCILIATION_REQUIRED' },
+    );
+    await assertFenced(reopenedV5);
     reopenedV5.close();
 
     // C. v4 -> v5 direct migration
@@ -390,12 +460,28 @@ async function runSqliteMigrationAndRollbackSuite(): Promise<void> {
     s4.close();
     const raw4 = openRawSqlite(v4Path);
     raw4.prepare('INSERT OR REPLACE INTO kv_snapshots(key, json, updated_at) VALUES (?, ?, ?)').run('schema_version', '4', nowIso);
+    raw4.prepare(`INSERT INTO project_dispatch_outbox
+      (operation_id,idempotency_key,lobby_id,project_id,task_id,work_unit_id,attempt_id,assignment_revision,status,updated_at,payload)
+      VALUES ('op_inflight_pr','key','lob_1','proj_1','task','unit','attempt',1,'active',?,?)`)
+      .run(nowIso, JSON.stringify({ operation_id: 'op_inflight_pr', assignment_revision: 1, lease_token: 'old',
+        status: 'active', verification_provenance: 'ci_observed' }));
     raw4.close();
     const migV4Res = migrateHostedSqliteToV5(v4Path, { backupDir });
     assert.equal(migV4Res.migrated, true);
     assert.equal(migV4Res.sourceSchemaVersion, 4);
     assert.equal(migV4Res.intermediateV4Applied, false);
     assert.equal(migV4Res.targetSchemaVersion, 5);
+    assert.equal(assertOutboxOperationReadyToDispatch(v4Path, 'op_inflight_pr').allowed, false);
+    assert.equal(assertOutboxOperationReadyToDispatch(v4Path, 'missing').allowed, false);
+    const fromV4 = new SqliteLobbyStore(v4Path);
+    await assertFenced(fromV4);
+    fromV4.close();
+    const migrated = openRawSqlite(v4Path);
+    const op = JSON.parse(String(migrated.prepare('SELECT payload FROM project_dispatch_outbox').get()?.payload));
+    assert.equal(op.verification_provenance, 'ci_observed');
+    assert.equal(op.assignment_revision, 2);
+    assert.notEqual(op.lease_token, 'old');
+    migrated.close();
 
     // D. Reject future (v6) & inconsistent (v5 missing fleet tables) layouts BEFORE any write
     const v6Path = join(workDir, 'future-v6.sqlite');
@@ -466,7 +552,17 @@ async function runSqliteMigrationAndRollbackSuite(): Promise<void> {
     const reopenedRestored = new SqliteLobbyStore(v3Path);
     assert.equal(reopenedRestored.sessionEpoch, 2);
     assert.equal(reopenedRestored.isRecoveryPending, true);
+    await assertFenced(reopenedRestored);
+    assert.equal(reopenedRestored.getRestoreReconciliationState('lob_1')?.unresolved_items[0]?.id, 'outbox:op_inflight_pr');
+    assert.equal(reopenedRestored.getRestoreReconciliationState('lob_2'), null);
     reopenedRestored.close();
+    const second = restoreHostedSqliteFromBackup(v3Path, migV3Res.backupPath);
+    assert.equal(second.priorSessionEpoch, 2);
+    assert.equal(second.newSessionEpoch, 3);
+    const again = new SqliteLobbyStore(v3Path);
+    assert.equal(again.sessionEpoch, 3);
+    await assertFenced(again);
+    again.close();
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
@@ -488,6 +584,11 @@ async function main(): Promise<void> {
     });
     assert.equal(ok.isolated, true);
     assert.equal(ok.compositorLoopbackOnly, true);
+    assert.throws(() => assertMigrationCompositorCredentialBoundary({
+      migrationEndpointUrl: 'https://paired-node.lan:9443/restore',
+      migrationAuthHeader: 'Bearer paired-only', compositorEndpointUrl: 'http://localhost:4141/inference',
+      compositorRequestHeaders: { 'X-Token': 'paired-only' },
+    }), /MIGRATION_CREDENTIAL_LEAK/);
 
     assert.throws(
       () =>
@@ -534,9 +635,9 @@ async function main(): Promise<void> {
   }
   console.log('  PASS 2 [NATIVE-CANDIDATE] SQLite WAL v5 multi-tenant fairness, revocation, stale lease fencing & 2-scheduler restart race passed');
 
-  // 3. Hosted SQLite WAL v3->v4->v5, v4->v5, fresh v5, 9-point fault injection & post-restore reconciliation
+  // 3. Hosted SQLite WAL v3->v4->v5, v4->v5, fresh v5, 10-point fault injection & post-restore reconciliation
   await runSqliteMigrationAndRollbackSuite();
-  console.log('  PASS 3 [NATIVE-CANDIDATE] SQLite WAL v3/v4->v5 migration, fresh v5, 9-point fault injection, legacy provenance & 409 RECONCILIATION_REQUIRED passed');
+  console.log('  PASS 3 [NATIVE-CANDIDATE] SQLite WAL v3/v4->v5 migration, fresh v5, 10-point fault injection, legacy provenance & 409 RECONCILIATION_REQUIRED passed');
 
   // 4. Live PostgreSQL 16+ multi-tenant fairness (enforced mandatory when AGENT_OS_REQUIRE_LIVE_POSTGRES=1 in CI)
   const pgUrl = process.env.AGENT_OS_TEST_POSTGRES_URL?.trim() || '';
