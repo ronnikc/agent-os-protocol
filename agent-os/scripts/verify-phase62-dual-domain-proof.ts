@@ -74,14 +74,20 @@ async function main(): Promise<void> {
           [
             'import sys, json',
             'from agent_os_bridge.delivery_record import verify_delivery_record_cross_org',
-            'raw, key, now_ts = json.load(sys.stdin)',
+            'raw, key, now_ts = json.loads(sys.stdin.buffer.read().decode("utf-8"))',
             'print(json.dumps(verify_delivery_record_cross_org(json.loads(raw), trusted_public_keys=[key], now=now_ts)))',
           ].join('\n'),
         ],
         {
-          input: JSON.stringify([rawJson, keyPem, checkNow]),
+          input: Buffer.from(JSON.stringify([rawJson, keyPem, checkNow]), 'utf8'),
           encoding: 'utf8',
           cwd: PYTHON_SDK_DIR,
+          env: {
+            ...process.env,
+            PYTHONPATH: PYTHON_SDK_DIR,
+            PYTHONUTF8: '1',
+            PYTHONIOENCODING: 'utf-8',
+          },
           windowsHide: true,
         },
       ),
@@ -145,7 +151,11 @@ async function main(): Promise<void> {
       }
 
       const pyRes = verifyInPython(c.raw, pubPem, now);
-      assert.equal(pyRes.overall_acceptable, tsRes.overall_acceptable, `${c.id} Python overall mismatch`);
+      assert.equal(
+        pyRes.overall_acceptable,
+        tsRes.overall_acceptable,
+        `${c.id} Python overall mismatch (codes=${JSON.stringify(pyRes.reason_codes)}, errors=${JSON.stringify(pyRes.errors)})`,
+      );
       assert.deepEqual(pyRes.verdicts, tsRes.verdicts, `${c.id} Python verdicts mismatch`);
 
       const bRes = await verifierMod.verifyArtifactOffline(c.raw, { pinnedKeys: [pubPem], nowMs: Date.parse(now) });
@@ -168,10 +178,13 @@ async function main(): Promise<void> {
     // Ensure Track B redacted copy strips raw source filenames
     assert.equal(trackBRedactedJson.includes('baltic-boxes-rev2.txt'), false, 'Redacted Track B copy must strip internal filenames');
 
-    // Verify all 4 generated v1.1 envelopes in Go + Rust when toolchains are present (mandatory on Ubuntu CI)
-    const fleetVectorPath = join(tmpDir, 'p62-dual-vectors.json');
-    writeFileSync(fleetVectorPath, JSON.stringify({ vectors: sdkVectors }), 'utf8');
-    verifyFleetSdkVectors(fleetVectorPath);
+    // Verify Track A (full+redacted) & Track B (full+redacted) in Go + Rust (AGENT_OS_FLEET_VECTOR expects strictly 2 vectors: [full, redacted])
+    const trackAVecPath = join(tmpDir, 'p62-track-a-vectors.json');
+    const trackBVecPath = join(tmpDir, 'p62-track-b-vectors.json');
+    writeFileSync(trackAVecPath, JSON.stringify({ vectors: sdkVectors.slice(0, 2) }), 'utf8');
+    writeFileSync(trackBVecPath, JSON.stringify({ vectors: sdkVectors.slice(2, 4) }), 'utf8');
+    verifyFleetSdkVectors(trackAVecPath);
+    verifyFleetSdkVectors(trackBVecPath);
     console.log('  PASS 3 [CI-FIXTURE] All 4 Track A + Track B full & recipient-redacted Delivery Record v1.1 envelopes match identically across TS, Python, Browser /verify/, and SDK parity');
 
     // 4. Negative & Mutation Refusal Suite (1-byte tamper, unknown signer, forged vote, stale check)
