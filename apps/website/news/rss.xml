@@ -8,6 +8,26 @@
     <language>en-us</language>
     <lastBuildDate>Sat, 02 Jan 2027 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v9.0.0: Governed Multi-Agent Fleets — Live Process Flow, Declarative Swarms, Local Compositor &amp; Proof Pack v3</title>
+      <link>https://agent-os-protocol.com/news/v9.0.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v9.0.0.html</guid>
+      <pubDate>Sat, 02 Jan 2027 12:00:00 GMT</pubDate>
+      <description>v9.0.0 is our flagship Major Release completing the v8.1.0 -&gt; v9.0.0 roadmap (Phases 56-62): see every running coordinator, worker, and fan-out sub-task live on one strict-CSP Process Flow Canvas; coordinate human-owned agents across Hierarchical, Peer-to-Peer Mesh, Adversarial Debate, and Self-Organizing Market swarms with Ed25519-verified consensus; multiplex elastic actors across bounded worker slots with encrypted AES-256-GCM hibernation bundles and canary-verified zeroization; unify 7 local LLM engine families (Ollama, LM Studio, llama.cpp, vLLM, SGLang, MLX, Unsloth) behind one governed loopback compositor (agent-os serve-local); enforce identical multi-tenant slot fairness across SQLite WAL v5 and live PostgreSQL 16; upgrade losslessly from v8.0.0 and v8.6.0 with verified backups and 3-point rollback; and verify all 5 Proof Pack v3 Delivery Record v1.1 witnesses identically offline across TypeScript, zero-dep Python, Go, Rust, and air-gapped /verify/. Single-chat AI assistants break down as soon as real work spans multiple agents, long-running approvals, private local models, or shared team capacity. Agent OS Protocol v9.0.0 turns multi-agent fleets into an inspectable, fail-closed operating system: humans own every active agent, paused work hibernates cleanly instead of starving active slots, local models never silently leak to cloud APIs, and every completed software or non-code fleet run produces a cryptographic Delivery Record v1.1 that anyone can audit completely offline in five languages.</description>
+      <category>v9.0.0</category>
+      <category>Major Release</category>
+      <category>Phase 62</category>
+      <category>Proof Pack v3</category>
+      <category>Dual-Domain Fleet Proof</category>
+      <category>Delivery Record v1.1</category>
+      <category>5-Reader Parity</category>
+      <category>Lossless v8 to v9 Upgrade</category>
+      <category>Local Compositor</category>
+      <category>Swarm Protocols</category>
+      <category>Elastic Hibernation</category>
+      <category>Live Process Flow</category>
+      <category>Agent OS Wallet</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v8.6.0: Full-Stack Fleet Convergence, Delivery Record v1.1 &amp; Multi-Tenant Slot Fairness</title>
       <link>https://agent-os-protocol.com/news/v8.6.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v8.6.0.html</guid>

@@ -85,6 +85,7 @@ document.addEventListener('DOMContentLoaded', () => {
         setTimeout(() => {
           galleryImg.setAttribute('src', newImgSrc);
           const screenshotDescriptions = {
+            'tour-tab-proof-pack-v3': 'v9.0.0 Proof Pack v3 section showing five Delivery Record v1.1 offline verification buttons, pinned witness key disclosure, and three zero-network replay cards',
             'tour-tab-agents': 'My Agents workspace showing scoped local agent creation ($0 Browse-Only) and the 142-role specialist catalog',
             'tour-tab-apps': 'Local Apps Hub showing zero-secret MCP connectors, CI runner options, and signed capability packs',
             'tour-tab-tasks': 'Unified Worktree Coding Threads showing Per-Thread Boss assignment, team preset provenance, and isolated worktree history',

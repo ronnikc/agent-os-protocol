@@ -9,6 +9,57 @@
 
 export const NEWS_POSTS = [
   {
+    version: '9.0.0',
+    slug: 'v9.0.0',
+    date: '2027-01-02',
+    phase: 'Major Release · v9.0.0',
+    category: 'major',
+    badge: 'Major Release',
+    headline: 'Agent OS Protocol v9.0.0: Governed Multi-Agent Fleets — Live Process Flow, Declarative Swarms, Local Compositor & Proof Pack v3',
+    summary:
+      'v9.0.0 is our flagship Major Release completing the v8.1.0 -> v9.0.0 roadmap (Phases 56-62): see every running coordinator, worker, and fan-out sub-task live on one strict-CSP Process Flow Canvas; coordinate human-owned agents across Hierarchical, Peer-to-Peer Mesh, Adversarial Debate, and Self-Organizing Market swarms with Ed25519-verified consensus; multiplex elastic actors across bounded worker slots with encrypted AES-256-GCM hibernation bundles and canary-verified zeroization; unify 7 local LLM engine families (Ollama, LM Studio, llama.cpp, vLLM, SGLang, MLX, Unsloth) behind one governed loopback compositor (agent-os serve-local); enforce identical multi-tenant slot fairness across SQLite WAL v5 and live PostgreSQL 16; upgrade losslessly from v8.0.0 and v8.6.0 with verified backups and 3-point rollback; and verify all 5 Proof Pack v3 Delivery Record v1.1 witnesses identically offline across TypeScript, zero-dep Python, Go, Rust, and air-gapped /verify/.',
+    whyItMatters:
+      'Single-chat AI assistants break down as soon as real work spans multiple agents, long-running approvals, private local models, or shared team capacity. Agent OS Protocol v9.0.0 turns multi-agent fleets into an inspectable, fail-closed operating system: humans own every active agent, paused work hibernates cleanly instead of starving active slots, local models never silently leak to cloud APIs, and every completed software or non-code fleet run produces a cryptographic Delivery Record v1.1 that anyone can audit completely offline in five languages.',
+    highlights: [
+      {
+        title: 'Dual-Domain Fleet Proof & Proof Pack v3 — 5 Offline Delivery Record v1.1 Readers (Phase 62, #960-#963, #968)',
+        body: 'Inspect flagship v9.0.0 Proof Pack v3 at /proof-pack/#v9-proof-pack-v3 with zero repository, wallet, or network access required: verify full and recipient-redacted Software Adversarial Debate (v9-track-a-full, v9-track-a-redacted) and Non-Code Peer-to-Peer (v9-track-b-full, v9-track-b-redacted) fleet witnesses plus the v9-upgrade-rollback witness identically across TypeScript (agent-os verify-delivery), zero-dep Python, Go, Rust, and air-gapped browser /verify/ (connect-src none). Track A exercises real 2-slot local hibernation scrubbing with planted canary zeroization, worker-1 checkout removal, cross-worker wake on worker-2, and an isolated Linux Docker retest in Ubuntu CI.',
+      },
+      {
+        title: 'Lossless v8.0.0 & v8.6.0 -> v9.0.0 Upgrades With Shared Writer Locks & 3-Point Rollback (Phase 62, #962, #968)',
+        body: 'Rehearses real lossless upgrades directly from tagged schema-3 v8.0.0 (spec/conformance/v9-desktop-v8.0.0.json) and v8.6.0 (v9-desktop-v8.6.0.json) Desktop JSON and Hosted SQLite WAL v3/v4 -> v5 stores using a shared Desktop writer lock (preventing concurrent writer races), verified SHA-256 pre-upgrade backups, 3 fault-injected rollback points restoring exact pre-upgrade bytes, pre-transition lease fencing, and 409 RECONCILIATION_REQUIRED outbox protection.',
+      },
+      {
+        title: 'Live Agent Process Flow Canvas & Unified Human-Agent Workspace (Phases 56 & 57)',
+        body: 'Monitor coordinators, direct work units, expanded +N fan-out clusters, and observed Fleet Convergence telemetry across Desktop (?view=flow) and Hosted (/panel/flow) in one strict-CSP native SVG/DOM canvas with Flow/Board parity, zero-gap scoped SSE invalidation, and inline multi-signer DecisionReceipts. Every active agent is bound to a human owner (owned_by_human_id + single-use claim links) alongside reactions, @mentions, live ACL-scoped FTS5 search, Saved Threads, Personal Decisions reply-back, side-by-side sandboxed previews, /agents opaque cursor long-poll, and opt-in encrypted SQLite bucket snapshots.',
+      },
+      {
+        title: 'Elastic Actor Hibernation & Declarative 4-Topology Swarm Protocols (Phases 58 & 59)',
+        body: 'Hibernate paused or approval-waiting actors into signed AES-256-GCM + Ed25519 Actor Hibernation Bundles (0-byte local_only enforcement, exact byte/row SHA-256 tamper checks, canary-verified slot zeroization & fail-closed quarantine, async-reserved atomic wake CAS, real Linux bwrap slot ceilings) and run Hierarchical, Peer-to-Peer Mesh, Adversarial Debate, and Self-Organizing Market swarms in strict data-only YAML (swarm-protocol/v1) over an 8-dimension budgeted SwarmMessageBus with Ed25519-verified consensus and non-widening mid-flight topology switches. Try all three zero-network replays at /proof-pack/.',
+      },
+      {
+        title: 'Unified 7-Engine Local Inference Compositor & Multi-Tenant Slot Fairness (Phases 60 & 61)',
+        body: 'Run one governed OpenAI-compatible loopback gateway (agent-os serve-local) unifying Ollama, LM Studio, llama.cpp, vLLM, SGLang, MLX, and Unsloth with bounded read-only discovery separated from operator-enrolled engines, private-until-verified tiered small-vs-large target rollback, 8-key isolated Prefix/KV continuity, and fail-closed 503 LOCAL_ENGINE_UNAVAILABLE under local_only. Enforce identical multi-tenant worker-slot fairness across SQLite WAL v5 (atomic 10-point fault-injected rollback & lobby-scoped recovery fencing) and live PostgreSQL 16 (AGENT_OS_REQUIRE_LIVE_POSTGRES=1).',
+      },
+      {
+        title: 'Agent OS Wallet 0.9.6 & Concordium Agent Wallet 2.12.2.14 Multi-Chain Support (#964-#967)',
+        body: 'Ships alongside Agent OS Wallet 0.9.6 (CCD on Concordium + USDC on Base, XDC Network, Solana, and NEAR; up to eight isolated agent accounts with independent spend limits, cross-chain USDC moves, fee token swaps, and owner-added tokens) and Concordium Agent Wallet 2.12.2.14 while keeping Agent OS Core strictly Browse-Only $0 by default.',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Honest six-class evidence boundaries & Astra independent review',
+        text: 'Phase 62 PRs #960-#963 (68/68 CI checks) and Astra independent review & cumulative remediation PR #968 (1d041f8a, merged onto main at 9beacf74) passed Ubuntu and Windows verify-all, Rust Ubuntu/Windows, Go Ubuntu/Windows, Python zero-dep security audit, live PostgreSQL 16 governance, projects-chromium, macos-port-check, ci-policy, and security audits. Track A/B fleet proofs run scripted single-host local loops (plus isolated Linux Docker retest in Ubuntu CI) and explicitly omit live model enrollment claims; the Proof Pack v3 witness bundle uses the ephemeral example Ed25519 key (SPKI SHA-256 940f7848e8c7a957f21cd87768cb99189419363d5dc3d960e79cca0790f4b954). Release-specific verification runs on release/v9.0.0 before tag publication and post-publication download manifest sync per RELEASING.md.',
+      },
+      {
+        label: 'Separate tracks preserved (V9-24)',
+        text: 'SignPath Foundation declined Windows OSS signing (no reapplication pending); Windows Authenticode publisher certificate, Apple Developer Program notarization, production Tauri updater signing, Microsoft Store MSIX, live external provider trials, moderated human usability studies, live physical multi-machine execution, physical AMD Ryzen AI Max+ 392 / Radeon 8060S checks (O1-O8), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restrictions, locked Phase 38-42 docs, and Draft PRs #647 & #781 remain separate tracks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase62 && npm run verify-ui && npm run verify-release-workflows && npm run verify-all',
+    tags: ['v9.0.0', 'Major Release', 'Phase 62', 'Proof Pack v3', 'Dual-Domain Fleet Proof', 'Delivery Record v1.1', '5-Reader Parity', 'Lossless v8 to v9 Upgrade', 'Local Compositor', 'Swarm Protocols', 'Elastic Hibernation', 'Live Process Flow', 'Agent OS Wallet'],
+  },
+  {
     version: '8.6.0',
     slug: 'v8.6.0',
     date: '2027-01-02',
