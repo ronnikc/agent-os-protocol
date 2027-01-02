@@ -23,7 +23,7 @@ export const NEWS_POSTS = [
     highlights: [
       {
         title: 'Normative Delivery Record v1.1 & 5-Reader Offline Parity (V9-20, #951, #952, #955)',
-        body: 'Publishes spec/v1.1/delivery-record-v1.1.md and 20 pinned v1.1 golden vectors (keeping all 18 v1.0 vectors untouched) verified identically offline across TypeScript (agent-os verify-delivery), zero-dep Python (library + CLI), Go, Rust, and air-gapped browser /verify/ (connect-src none). Adds optional migration_lineage, swarm_consensus_proof, and local_inference_provenance while preserving 4 separate verdicts (integrity, coverage, freshness, reproduction) and rejecting silent v1.1-to-v1.0 fallback, duplicate JSON keys, unknown closed-object fields, tampered consensus vote proofs, broken lineage, and unmanifested redactions.',
+        body: 'Publishes spec/v1.1/delivery-record-v1.1.md and 20 pinned v1.1 golden vectors (keeping all 18 v1.0 vectors untouched) verified identically offline across TypeScript (agent-os verify-delivery), zero-dep Python (library + CLI), Go, Rust, and air-gapped browser /verify/ (connect-src none). Adds optional actor_migrations, swarm_protocol_consensus, and local_compositor_provenance while preserving 4 separate verdicts (integrity, coverage, freshness, reproduction) and rejecting silent v1.1-to-v1.0 fallback, duplicate JSON keys, unknown closed-object fields, tampered consensus vote proofs, broken lineage, and unmanifested redactions.',
       },
       {
         title: 'Multi-Tenant Worker-Slot Fairness & Atomic SQLite WAL v5 / Live PostgreSQL 16 Migration (V9-21, #953, #955)',
