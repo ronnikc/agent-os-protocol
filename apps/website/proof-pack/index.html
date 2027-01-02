@@ -151,13 +151,56 @@
       <p>Every capability below is backed by reproducible repository verification suites and labeled by its exact evidence class. Desktop downloads on <code>/download/</code> update strictly from verified post-publication <code>SHA256SUMS.txt</code> artifacts.</p>
       <div class="p41-cta-row">
         <a class="p41-btn-primary" href="/verify/">Open Air-Gapped Verifier</a>
-        <a class="p41-btn-secondary" href="#v8-examples">Compare supplier records</a>
+        <a class="p41-btn-secondary" href="#v9-proof-pack-v3">Inspect v9 Proof Pack v3</a>
+        <a class="p41-btn-secondary" href="#v8-examples">Compare v8 supplier records</a>
         <a class="p41-btn-secondary" href="/proof-pack/process-flow-replay.html">Try Offline Process Flow Replay ($0)</a>
         <a class="p41-btn-secondary" href="/proof-pack/fleet-handoff-replay.html">Try Offline 100/20 Fleet Replay ($0)</a>
         <a class="p41-btn-secondary" href="/proof-pack/swarm-protocol-replay.html">Try Offline 3-Protocol Swarm Replay ($0)</a>
         <a class="p41-btn-secondary" href="#pp-pr827-replay">See an Example (Offline PR #827 Replay)</a>
         <a class="p41-btn-secondary" href="/trust/">9-Dimension Trust Ledger</a>
         <a class="p41-btn-secondary" href="/download/">Verified Desktop Downloads</a>
+      </div>
+    </section>
+
+    <section class="p41-card p41-section-gap" id="v9-proof-pack-v3" aria-labelledby="v9-title">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">Proof Pack v3</span>
+        <span class="p41-tag">Phase 62 · v9.0.0 Candidate</span>
+        <span class="p41-tag">Delivery Record v1.1 · 5 Offline Readers</span>
+        <span class="p41-tag">connect-src 'none' · Browse only · $0</span>
+      </div>
+      <h2 class="p38-h2" id="v9-title">Proof Pack v3 — Dual-Domain Fleet Acceptance, 20-Trial Report &amp; Zero-Network Replays</h2>
+      <p class="p38-muted">Independently SHA-256-pinned public witnesses from the Phase 62 clean-machine fleet suites (Track A Software Fleet and Track B Printed Shipping Boxes Peer-to-Peer &amp; Adversarial Debate Fleet) alongside the hash-pinned 20-trial <code>v8.0.0</code> vs. <code>v9.0.0</code> matched report and all three bundled <code>connect-src 'none'</code> interactive replays.</p>
+
+      <h3 class="p38-h3">1. Independently Pinned Delivery Record v1.1 &amp; Matched-Trial Witnesses</h3>
+      <p class="p38-muted">Verify any record offline in the <a href="/verify/">Air-Gapped v1.1 Verifier</a> using the example public key below. Both full records verify as <code>complete</code>; the recipient-redacted copy verifies cryptographically while explicitly reporting <code>incomplete_omissions</code> (<code>DELIVERY_EVIDENCE_WITHHELD</code>) with internal filenames stripped. In the 20 fixed benchmark fixtures (<code>arithmeticCalculationOnly: true</code>), raw acceptance moves from <code>14/20</code> to <code>16/20</code> and zero-reconstruction acceptance moves from <code>0/20</code> to <code>13/20</code>, keeping shared tasks strictly separate from fleet-only metrics and never substituting for live provider trials, moderated usability, or physical AMD Ryzen AI Max+ 392 / Radeon 8060S checks (<code>V9-24</code>, <code>O1</code>–<code>O8</code> remain honestly <code>Pending</code>).</p>
+      <div class="p41-cta-row">
+        <a class="p41-btn-primary" href="/proof-pack/v9-software-fleet-delivery-record-v1.1.json">v9 Software Fleet Record (v1.1)</a>
+        <a class="p41-btn-secondary" href="/proof-pack/v9-noncode-fleet-delivery-record-v1.1.json">v9 Printed-Boxes Fleet Record (v1.1)</a>
+        <a class="p41-btn-secondary" href="/proof-pack/v9-noncode-fleet-redacted-v1.1.json">v9 Redacted Recipient Record (v1.1)</a>
+        <a class="p41-btn-secondary" href="/proof-pack/v9-matched-trials-report-v1.json">v9 Matched 20-Trial Report (JSON)</a>
+        <a class="p41-btn-secondary" href="/proof-pack/v9-proof-pack-witness-key.pub.pem">v9 Example Witness Public Key (PEM)</a>
+      </div>
+      <p class="p38-muted">Use the v9 example public key exclusively for these public witnesses. Always obtain signer keys out-of-band for production deliveries.</p>
+
+      <h3 class="p38-h3">2. Three Isolated Zero-Network Offline Replays (connect-src 'none' · $0)</h3>
+      <p class="p38-muted">Every replay below runs strictly from bundled local HTML, CSS, and JavaScript under <code>connect-src 'none'</code> with zero API keys, zero wallet requirement, and zero external requests.</p>
+      <div class="p41-grid p41-section-gap">
+        <article class="p38-inside">
+          <h4 class="p38-h3">Live Agent Process Flow Canvas</h4>
+          <p class="p38-muted">Step through two active coordinators, exception-first filtering, Flow ↔ Board parity, nested +3 cluster expansion, personal Mark seen state, and DecisionReceipt approval.</p>
+          <p><a class="p41-btn-secondary" href="/proof-pack/process-flow-replay.html">Try Offline Process Flow Replay ($0)</a></p>
+        </article>
+        <article class="p38-inside">
+          <h4 class="p38-h3">100-Actor / 20-Worker Fleet Handoff</h4>
+          <p class="p38-muted">Inspect AES-256-GCM + Ed25519 hibernation checkpoints, strict 20-slot ceiling enforcement, <code>409 WORK_UNIT_FENCED</code> stale fencing, canary zeroization, and slot quarantine (5:1 capacity sharing only).</p>
+          <p><a class="p41-btn-secondary" href="/proof-pack/fleet-handoff-replay.html">Try Offline 100/20 Fleet Replay ($0)</a></p>
+        </article>
+        <article class="p38-inside">
+          <h4 class="p38-h3">3-Protocol Swarm Comparison</h4>
+          <p class="p38-muted">Compare Hierarchical, Peer-to-Peer Mesh, Adversarial Debate, and Self-Organizing Blackboard on the same frozen question and 8-dimension message caps (<code>busMessagesNeverCountAsVotes: true</code>).</p>
+          <p><a class="p41-btn-secondary" href="/proof-pack/swarm-protocol-replay.html">Try Offline 3-Protocol Swarm Replay ($0)</a></p>
+        </article>
       </div>
     </section>
 

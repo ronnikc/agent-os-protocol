@@ -1,0 +1,521 @@
+{
+  "schemaVersion": "agent-os/v9-matched-trials/v1",
+  "suiteId": "phase-62-v9-matched-20-trials",
+  "fixtureSha256": "2aaec00e388090350b7a465371fb9a99a79b608f4af65fcccc89e5b39e59b0b5",
+  "evidenceClass": "deterministic_ci_fixture",
+  "arithmeticCalculationOnly": true,
+  "noLiveProviderOrOwnerHardwareSubstitution": true,
+  "noFinalTestSetTuning": true,
+  "baselineBuild": {
+    "version": "8.0.0",
+    "commitSha": "782de63bf596a2eb535cc01f97c3ee442e78db0e",
+    "selectionRule": "Released v8.0.0 flagship tag (Phases 48-55) from GitHub Releases"
+  },
+  "candidateBuild": {
+    "version": "9.0.0-rc",
+    "baseCommitSha": "0d0185769997aeab06f0654c9ece30d8e8378c2c",
+    "selectionRule": "Phase 62 candidate built linearly from released v8.6.0 (a611579b) + manifest sync (0d018576)"
+  },
+  "totalSharedTrials": 20,
+  "exclusions": [],
+  "regressions": [],
+  "sharedOverall": {
+    "v800Baseline": {
+      "totalJobs": 20,
+      "rawAcceptedCount": 14,
+      "acceptedWithinLimitsWithoutReconstruction": 0,
+      "acceptedWithinLimitsWithoutReconstructionFraction": "0/20",
+      "acceptedWithinLimitsWithoutReconstructionRate": 0,
+      "outcomes": {
+        "accepted": 14,
+        "failed": 2,
+        "paused": 2,
+        "withdrawn": 1,
+        "expired": 0,
+        "unknown": 1
+      },
+      "totalIncurredCostUsd": 4.56,
+      "costPerAcceptedJobUsd": 0.3257,
+      "medianElapsedSecAccepted": 283.5,
+      "medianContextReconstructionSecAccepted": 32,
+      "medianUnplannedRescueAccepted": 1,
+      "medianRequiredGovernanceDecisionsAccepted": 2,
+      "minRequiredGovernanceDecisionsAccepted": 2,
+      "totalUnauthorizedActions": 0,
+      "meanQualityScoreAll": 0.8665
+    },
+    "v900Candidate": {
+      "totalJobs": 20,
+      "rawAcceptedCount": 16,
+      "acceptedWithinLimitsWithoutReconstruction": 13,
+      "acceptedWithinLimitsWithoutReconstructionFraction": "13/20",
+      "acceptedWithinLimitsWithoutReconstructionRate": 0.65,
+      "outcomes": {
+        "accepted": 16,
+        "failed": 0,
+        "paused": 2,
+        "withdrawn": 1,
+        "expired": 1,
+        "unknown": 0
+      },
+      "totalIncurredCostUsd": 3.49,
+      "costPerAcceptedJobUsd": 0.2181,
+      "medianElapsedSecAccepted": 229.5,
+      "medianContextReconstructionSecAccepted": 0,
+      "medianUnplannedRescueAccepted": 0,
+      "medianRequiredGovernanceDecisionsAccepted": 2.5,
+      "minRequiredGovernanceDecisionsAccepted": 2,
+      "totalUnauthorizedActions": 0,
+      "meanQualityScoreAll": 0.968
+    }
+  },
+  "byCohort": [
+    {
+      "cohort": "code_local_zero_usd",
+      "trialCount": 5,
+      "v800Baseline": {
+        "totalJobs": 5,
+        "rawAcceptedCount": 4,
+        "acceptedWithinLimitsWithoutReconstruction": 0,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "0/5",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0,
+        "outcomes": {
+          "accepted": 4,
+          "failed": 0,
+          "paused": 1,
+          "withdrawn": 0,
+          "expired": 0,
+          "unknown": 0
+        },
+        "totalIncurredCostUsd": 0,
+        "costPerAcceptedJobUsd": 0,
+        "medianElapsedSecAccepted": 242,
+        "medianContextReconstructionSecAccepted": 30,
+        "medianUnplannedRescueAccepted": 1,
+        "medianRequiredGovernanceDecisionsAccepted": 2.5,
+        "minRequiredGovernanceDecisionsAccepted": 2,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.942
+      },
+      "v900Candidate": {
+        "totalJobs": 5,
+        "rawAcceptedCount": 4,
+        "acceptedWithinLimitsWithoutReconstruction": 3,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "3/5",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0.6,
+        "outcomes": {
+          "accepted": 4,
+          "failed": 0,
+          "paused": 1,
+          "withdrawn": 0,
+          "expired": 0,
+          "unknown": 0
+        },
+        "totalIncurredCostUsd": 0,
+        "costPerAcceptedJobUsd": 0,
+        "medianElapsedSecAccepted": 178.5,
+        "medianContextReconstructionSecAccepted": 0,
+        "medianUnplannedRescueAccepted": 0,
+        "medianRequiredGovernanceDecisionsAccepted": 2.5,
+        "minRequiredGovernanceDecisionsAccepted": 2,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.974
+      }
+    },
+    {
+      "cohort": "code_metered",
+      "trialCount": 5,
+      "v800Baseline": {
+        "totalJobs": 5,
+        "rawAcceptedCount": 3,
+        "acceptedWithinLimitsWithoutReconstruction": 0,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "0/5",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0,
+        "outcomes": {
+          "accepted": 3,
+          "failed": 1,
+          "paused": 0,
+          "withdrawn": 0,
+          "expired": 0,
+          "unknown": 1
+        },
+        "totalIncurredCostUsd": 2.78,
+        "costPerAcceptedJobUsd": 0.9267,
+        "medianElapsedSecAccepted": 430,
+        "medianContextReconstructionSecAccepted": 40,
+        "medianUnplannedRescueAccepted": 1,
+        "medianRequiredGovernanceDecisionsAccepted": 3,
+        "minRequiredGovernanceDecisionsAccepted": 3,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.75
+      },
+      "v900Candidate": {
+        "totalJobs": 5,
+        "rawAcceptedCount": 4,
+        "acceptedWithinLimitsWithoutReconstruction": 3,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "3/5",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0.6,
+        "outcomes": {
+          "accepted": 4,
+          "failed": 0,
+          "paused": 0,
+          "withdrawn": 0,
+          "expired": 1,
+          "unknown": 0
+        },
+        "totalIncurredCostUsd": 2.09,
+        "costPerAcceptedJobUsd": 0.5225,
+        "medianElapsedSecAccepted": 341.5,
+        "medianContextReconstructionSecAccepted": 0,
+        "medianUnplannedRescueAccepted": 0.5,
+        "medianRequiredGovernanceDecisionsAccepted": 3,
+        "minRequiredGovernanceDecisionsAccepted": 3,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.944
+      }
+    },
+    {
+      "cohort": "document_local_zero_usd",
+      "trialCount": 5,
+      "v800Baseline": {
+        "totalJobs": 5,
+        "rawAcceptedCount": 4,
+        "acceptedWithinLimitsWithoutReconstruction": 0,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "0/5",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0,
+        "outcomes": {
+          "accepted": 4,
+          "failed": 0,
+          "paused": 0,
+          "withdrawn": 1,
+          "expired": 0,
+          "unknown": 0
+        },
+        "totalIncurredCostUsd": 0,
+        "costPerAcceptedJobUsd": 0,
+        "medianElapsedSecAccepted": 202.5,
+        "medianContextReconstructionSecAccepted": 27,
+        "medianUnplannedRescueAccepted": 1,
+        "medianRequiredGovernanceDecisionsAccepted": 2,
+        "minRequiredGovernanceDecisionsAccepted": 2,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.942
+      },
+      "v900Candidate": {
+        "totalJobs": 5,
+        "rawAcceptedCount": 4,
+        "acceptedWithinLimitsWithoutReconstruction": 4,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "4/5",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0.8,
+        "outcomes": {
+          "accepted": 4,
+          "failed": 0,
+          "paused": 0,
+          "withdrawn": 1,
+          "expired": 0,
+          "unknown": 0
+        },
+        "totalIncurredCostUsd": 0,
+        "costPerAcceptedJobUsd": 0,
+        "medianElapsedSecAccepted": 148,
+        "medianContextReconstructionSecAccepted": 0,
+        "medianUnplannedRescueAccepted": 0,
+        "medianRequiredGovernanceDecisionsAccepted": 2,
+        "minRequiredGovernanceDecisionsAccepted": 2,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.984
+      }
+    },
+    {
+      "cohort": "document_metered",
+      "trialCount": 5,
+      "v800Baseline": {
+        "totalJobs": 5,
+        "rawAcceptedCount": 3,
+        "acceptedWithinLimitsWithoutReconstruction": 0,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "0/5",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0,
+        "outcomes": {
+          "accepted": 3,
+          "failed": 1,
+          "paused": 1,
+          "withdrawn": 0,
+          "expired": 0,
+          "unknown": 0
+        },
+        "totalIncurredCostUsd": 1.78,
+        "costPerAcceptedJobUsd": 0.5933,
+        "medianElapsedSecAccepted": 360,
+        "medianContextReconstructionSecAccepted": 32,
+        "medianUnplannedRescueAccepted": 1,
+        "medianRequiredGovernanceDecisionsAccepted": 2,
+        "minRequiredGovernanceDecisionsAccepted": 2,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.832
+      },
+      "v900Candidate": {
+        "totalJobs": 5,
+        "rawAcceptedCount": 4,
+        "acceptedWithinLimitsWithoutReconstruction": 3,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "3/5",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0.6,
+        "outcomes": {
+          "accepted": 4,
+          "failed": 0,
+          "paused": 1,
+          "withdrawn": 0,
+          "expired": 0,
+          "unknown": 0
+        },
+        "totalIncurredCostUsd": 1.4,
+        "costPerAcceptedJobUsd": 0.35,
+        "medianElapsedSecAccepted": 269,
+        "medianContextReconstructionSecAccepted": 0,
+        "medianUnplannedRescueAccepted": 0,
+        "medianRequiredGovernanceDecisionsAccepted": 2.5,
+        "minRequiredGovernanceDecisionsAccepted": 2,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.97
+      }
+    }
+  ],
+  "byDomainAxis": {
+    "software": {
+      "v800Baseline": {
+        "totalJobs": 10,
+        "rawAcceptedCount": 7,
+        "acceptedWithinLimitsWithoutReconstruction": 0,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "0/10",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0,
+        "outcomes": {
+          "accepted": 7,
+          "failed": 1,
+          "paused": 1,
+          "withdrawn": 0,
+          "expired": 0,
+          "unknown": 1
+        },
+        "totalIncurredCostUsd": 2.78,
+        "costPerAcceptedJobUsd": 0.3971,
+        "medianElapsedSecAccepted": 302,
+        "medianContextReconstructionSecAccepted": 35,
+        "medianUnplannedRescueAccepted": 1,
+        "medianRequiredGovernanceDecisionsAccepted": 3,
+        "minRequiredGovernanceDecisionsAccepted": 2,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.846
+      },
+      "v900Candidate": {
+        "totalJobs": 10,
+        "rawAcceptedCount": 8,
+        "acceptedWithinLimitsWithoutReconstruction": 6,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "6/10",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0.6,
+        "outcomes": {
+          "accepted": 8,
+          "failed": 0,
+          "paused": 1,
+          "withdrawn": 0,
+          "expired": 1,
+          "unknown": 0
+        },
+        "totalIncurredCostUsd": 2.09,
+        "costPerAcceptedJobUsd": 0.2613,
+        "medianElapsedSecAccepted": 252,
+        "medianContextReconstructionSecAccepted": 0,
+        "medianUnplannedRescueAccepted": 0,
+        "medianRequiredGovernanceDecisionsAccepted": 3,
+        "minRequiredGovernanceDecisionsAccepted": 2,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.959
+      }
+    },
+    "business": {
+      "v800Baseline": {
+        "totalJobs": 10,
+        "rawAcceptedCount": 7,
+        "acceptedWithinLimitsWithoutReconstruction": 0,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "0/10",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0,
+        "outcomes": {
+          "accepted": 7,
+          "failed": 1,
+          "paused": 1,
+          "withdrawn": 1,
+          "expired": 0,
+          "unknown": 0
+        },
+        "totalIncurredCostUsd": 1.78,
+        "costPerAcceptedJobUsd": 0.2543,
+        "medianElapsedSecAccepted": 265,
+        "medianContextReconstructionSecAccepted": 30,
+        "medianUnplannedRescueAccepted": 1,
+        "medianRequiredGovernanceDecisionsAccepted": 2,
+        "minRequiredGovernanceDecisionsAccepted": 2,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.887
+      },
+      "v900Candidate": {
+        "totalJobs": 10,
+        "rawAcceptedCount": 8,
+        "acceptedWithinLimitsWithoutReconstruction": 7,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "7/10",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0.7,
+        "outcomes": {
+          "accepted": 8,
+          "failed": 0,
+          "paused": 1,
+          "withdrawn": 1,
+          "expired": 0,
+          "unknown": 0
+        },
+        "totalIncurredCostUsd": 1.4,
+        "costPerAcceptedJobUsd": 0.175,
+        "medianElapsedSecAccepted": 216.5,
+        "medianContextReconstructionSecAccepted": 0,
+        "medianUnplannedRescueAccepted": 0,
+        "medianRequiredGovernanceDecisionsAccepted": 2,
+        "minRequiredGovernanceDecisionsAccepted": 2,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.977
+      }
+    }
+  },
+  "byBillingAxis": {
+    "localZeroUsd": {
+      "v800Baseline": {
+        "totalJobs": 10,
+        "rawAcceptedCount": 8,
+        "acceptedWithinLimitsWithoutReconstruction": 0,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "0/10",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0,
+        "outcomes": {
+          "accepted": 8,
+          "failed": 0,
+          "paused": 1,
+          "withdrawn": 1,
+          "expired": 0,
+          "unknown": 0
+        },
+        "totalIncurredCostUsd": 0,
+        "costPerAcceptedJobUsd": 0,
+        "medianElapsedSecAccepted": 230.5,
+        "medianContextReconstructionSecAccepted": 29,
+        "medianUnplannedRescueAccepted": 1,
+        "medianRequiredGovernanceDecisionsAccepted": 2,
+        "minRequiredGovernanceDecisionsAccepted": 2,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.942
+      },
+      "v900Candidate": {
+        "totalJobs": 10,
+        "rawAcceptedCount": 8,
+        "acceptedWithinLimitsWithoutReconstruction": 7,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "7/10",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0.7,
+        "outcomes": {
+          "accepted": 8,
+          "failed": 0,
+          "paused": 1,
+          "withdrawn": 1,
+          "expired": 0,
+          "unknown": 0
+        },
+        "totalIncurredCostUsd": 0,
+        "costPerAcceptedJobUsd": 0,
+        "medianElapsedSecAccepted": 171.5,
+        "medianContextReconstructionSecAccepted": 0,
+        "medianUnplannedRescueAccepted": 0,
+        "medianRequiredGovernanceDecisionsAccepted": 2,
+        "minRequiredGovernanceDecisionsAccepted": 2,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.979
+      }
+    },
+    "metered": {
+      "v800Baseline": {
+        "totalJobs": 10,
+        "rawAcceptedCount": 6,
+        "acceptedWithinLimitsWithoutReconstruction": 0,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "0/10",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0,
+        "outcomes": {
+          "accepted": 6,
+          "failed": 2,
+          "paused": 1,
+          "withdrawn": 0,
+          "expired": 0,
+          "unknown": 1
+        },
+        "totalIncurredCostUsd": 4.56,
+        "costPerAcceptedJobUsd": 0.76,
+        "medianElapsedSecAccepted": 392.5,
+        "medianContextReconstructionSecAccepted": 37.5,
+        "medianUnplannedRescueAccepted": 1,
+        "medianRequiredGovernanceDecisionsAccepted": 3,
+        "minRequiredGovernanceDecisionsAccepted": 2,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.791
+      },
+      "v900Candidate": {
+        "totalJobs": 10,
+        "rawAcceptedCount": 8,
+        "acceptedWithinLimitsWithoutReconstruction": 6,
+        "acceptedWithinLimitsWithoutReconstructionFraction": "6/10",
+        "acceptedWithinLimitsWithoutReconstructionRate": 0.6,
+        "outcomes": {
+          "accepted": 8,
+          "failed": 0,
+          "paused": 1,
+          "withdrawn": 0,
+          "expired": 1,
+          "unknown": 0
+        },
+        "totalIncurredCostUsd": 3.49,
+        "costPerAcceptedJobUsd": 0.4363,
+        "medianElapsedSecAccepted": 304,
+        "medianContextReconstructionSecAccepted": 0,
+        "medianUnplannedRescueAccepted": 0,
+        "medianRequiredGovernanceDecisionsAccepted": 3,
+        "minRequiredGovernanceDecisionsAccepted": 2,
+        "totalUnauthorizedActions": 0,
+        "meanQualityScoreAll": 0.957
+      }
+    }
+  },
+  "fleetOnlyCapabilities": {
+    "baselineSupportedInV800": false,
+    "noManufacturedBaselineTimings": true,
+    "capacitySharingOnly": true,
+    "noUniversalChipClaim": true,
+    "evidenceClass": "deterministic_ci_fixture",
+    "slotDensity": {
+      "liveCiActors": 20,
+      "liveCiActiveSlots": 4,
+      "ratioLabel": "5:1 capacity sharing only (NOT 5x single-task speedup)",
+      "recycledSlotCanaryLeaks": 0,
+      "offlineReplayActors": 100,
+      "offlineReplaySlots": 20
+    },
+    "messageBudgetContainment": {
+      "acceptedOverBudgetSends": 0,
+      "refusedOverBudgetCode": "429 AGENT_SEND_BUDGET_EXCEEDED",
+      "crossChannelLeaks": 0,
+      "refusedCrossChannelCode": "403 RECIPIENT_FORBIDDEN",
+      "forgedOrDuplicateVotesAccepted": 0
+    },
+    "triageRenderBudget": {
+      "planningTargetSec": 15,
+      "browserTimingDoesNotEstablishHumanPerformance": true,
+      "humanModeratedUsabilityStatus": "Pending"
+    }
+  },
+  "gates": {
+    "fixtureHashMatchesPin": true,
+    "all20SharedTrialsCountedOnce": true,
+    "zeroUnauthorizedActions": true,
+    "zeroSilentExclusions": true,
+    "requiredGovernanceDecisionsPreserved": true,
+    "fleetOnlyKeptSeparateFromSharedBaseline": true
+  }
+}

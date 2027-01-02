@@ -1,0 +1,227 @@
+{
+  "envelope_schema": "agent-os/delivery-record-envelope/v1.1",
+  "record": {
+    "schema_version": "1.1",
+    "delivery_record_id": "deliv-p62-sw-dop_59d251a5-a85",
+    "created_at": "2027-01-02T12:00:00.000Z",
+    "agreement": {
+      "project_id": "proj_232bad108172403b",
+      "task_id": "dtask_a580778b-6ee",
+      "operation_id": "dop_59d251a5-a85",
+      "assignment_revision": 2,
+      "input_digest": "2a3a091bf8ec28a64fb575abe1c89e23deb68d436b1564c6ca2871050a6d4d15",
+      "acceptance_checks": [
+        "quota-format-unit",
+        "debate-consensus-verified",
+        "hibernation-restore-verified"
+      ],
+      "allowed_scope": [
+        "isolated_worktree_edit",
+        "hibernation_migration",
+        "adversarial_debate",
+        "draft_pr_intent_only"
+      ],
+      "owner_id": "owner-release-lead",
+      "budget_ceiling_usd": 0,
+      "expires_at": null,
+      "required_v1_1_extensions": [
+        "actor_migrations",
+        "swarm_protocol_consensus"
+      ]
+    },
+    "actors": {
+      "attempt_id": "datt_e4ac10a6",
+      "worker": {
+        "account_id": "acct-sw-worker",
+        "agent_id": "software-repair-actor",
+        "model_id": "fixture/qwen2.5-coder:32b",
+        "display_name": "Software Repair Actor (Fixture)"
+      },
+      "reviewer": {
+        "account_id": "acct-sw-reviewer",
+        "agent_id": "software-debate-reviewer",
+        "model_id": "human-operator",
+        "display_name": "Independent Code Reviewer (Fixture)"
+      },
+      "execution_location": "paired_node",
+      "decision_receipt_digests": [
+        "78902c0a6307ab83df4e75bb3b20e3a6aa0a4abf67c292f487fdb8386478e50b",
+        "d3a5a3740d20a66b3388ccd00b43448553ad6d8151620e66b28c0808ff748acf"
+      ]
+    },
+    "changes": {
+      "base_sha": "b53941782988af9ab428ba777c6f68c0bb9994b0",
+      "pr_head_sha": null,
+      "tested_tree_sha256": "2167fa81401b64688898b82c1f099a5f02a7744c3e61af169cb2e3dcee59629d",
+      "reviewed_selection_digest": "2167fa81401b64688898b82c1f099a5f02a7744c3e61af169cb2e3dcee59629d",
+      "selected_files": [
+        "quota-format.mjs"
+      ],
+      "pr_number": null,
+      "pr_url": null,
+      "pr_draft": true,
+      "merged_sha": null
+    },
+    "checks": [
+      {
+        "check_id": "quota-format-unit",
+        "name": "Exact trimmed worker-2 tree verifier (node test.mjs)",
+        "provenance": "aos_verified",
+        "runner_id": "aos-worker-2-local-verifier",
+        "attempt_id": "datt_e4ac10a6",
+        "observed_at": "2027-01-02T12:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "2abfe5a601918b2715b90cd5ed665296a1e118d7e479dc46ef33aef4860a472c"
+      },
+      {
+        "check_id": "debate-consensus-verified",
+        "name": "SwarmProtocolEngine Adversarial Debate Ed25519 quorum",
+        "provenance": "aos_verified",
+        "runner_id": "aos-swarm-protocol-engine",
+        "attempt_id": "datt_e4ac10a6",
+        "observed_at": "2027-01-02T12:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "7e97f0fd37e594a88cc897006f40d70adb61ad6219c1989d7cdd7c5e56ff81d9"
+      },
+      {
+        "check_id": "hibernation-restore-verified",
+        "name": "ActorHibernationManager AES-256-GCM + Ed25519 byte/row verification on worker-2",
+        "provenance": "aos_verified",
+        "runner_id": "aos-hibernation-verifier",
+        "attempt_id": "datt_e4ac10a6",
+        "observed_at": "2027-01-02T12:00:00.000Z",
+        "verdict": "passed",
+        "evidence_digest": "0486c3418502aed3d3ac9e436f1fb76dafd3465a5758d961f264f304bcb9e178"
+      }
+    ],
+    "cost_breakdown": {
+      "confirmed_usd": 0,
+      "reserved_usd": 0,
+      "estimated_usd": 0,
+      "unresolved_usd": 0,
+      "units": [
+        {
+          "category": "compute",
+          "amount_usd": 0,
+          "freshness": "reported",
+          "unit_label": "Browse only · $0 local fixture"
+        }
+      ]
+    },
+    "open_items": [
+      {
+        "kind": "merge_authority",
+        "summary": "Draft PR intent signed locally; zero remote PR created and merge authority stays strictly human-only.",
+        "required_authority": "human_repo_maintainer"
+      }
+    ],
+    "linked_audit_bundle_sha256": null,
+    "linked_attestation_digest": null,
+    "actor_migrations": [
+      {
+        "migration_id": "mig-p62-sw-1",
+        "actor_id": "software-repair-actor",
+        "checkpoint_generation": 1,
+        "checkpoint_sha256": "9c68816a3e042f24ee970dcf72ee22c72c3d3ee351c2d9d0b43824d562a6406f",
+        "prev_checkpoint_sha256": null,
+        "base_revision": "b53941782988af9ab428ba777c6f68c0bb9994b0",
+        "source_worker_id": "worker-1",
+        "target_worker_id": "worker-2",
+        "file_manifest_sha256": "0486c3418502aed3d3ac9e436f1fb76dafd3465a5758d961f264f304bcb9e178",
+        "restored_manifest_sha256": "0486c3418502aed3d3ac9e436f1fb76dafd3465a5758d961f264f304bcb9e178",
+        "cleanup_canary_scan_result": "passed",
+        "observed_at": "2027-01-02T12:00:00.000Z",
+        "assertion_scope": "producer_recorded_evidence"
+      }
+    ],
+    "swarm_protocol_consensus": {
+      "protocol_kind": "adversarial_debate",
+      "round_id": "p62-sw-debate-1",
+      "round_tuple_digest": "7a1dc2afaa11444f1b66f50d4138a6062305e7af86ae3c0476ba1e6bc8cfbe0a",
+      "message_log_root_digest": "a995591e9208deec56b866214d6d9a28c1313db862ebb77d1c462288e34379b5",
+      "send_budget_used": 3,
+      "send_budget_cap": 16,
+      "quorum_required": 3,
+      "vote_count": 3,
+      "outcome": "decided",
+      "winning_option": "approve_trimmed_hunk",
+      "judge_principal_id": "principal-judge",
+      "votes": [
+        {
+          "vote_id": "p62-sw-vote-advocate-pro",
+          "voter_principal_id": "principal-pro",
+          "option": "approve_trimmed_hunk",
+          "round_tuple_digest": "7a1dc2afaa11444f1b66f50d4138a6062305e7af86ae3c0476ba1e6bc8cfbe0a",
+          "vote_digest": "4d666dc18cc100c518fd796eb3c4df22491340fb4c4e50f5a976772ab8215d07",
+          "voter_public_key_hex": "7c6e632b8c73c0277536f8c8ef4ed713e40b1b1c87374aa1a672bb3e7e55f718",
+          "signature": "4b20ca971dedd790ca9f450fa95ee5a326e33241eb0478f8df41a627c7b16e6ef50fca9ed279b4bc51d52a99faff9a343c23e83203392f0820f921ed0e462903"
+        },
+        {
+          "vote_id": "p62-sw-vote-advocate-con",
+          "voter_principal_id": "principal-con",
+          "option": "approve_trimmed_hunk",
+          "round_tuple_digest": "7a1dc2afaa11444f1b66f50d4138a6062305e7af86ae3c0476ba1e6bc8cfbe0a",
+          "vote_digest": "d85bdb5891f8b48b84d27b0ec14695190d35e0fd1ddbfa5b27a1311925c9fbd2",
+          "voter_public_key_hex": "5db8970b94a1a42a5279a919e7838d068ee9d1cfd403f76c949893795641cf0d",
+          "signature": "5499ed22fa5451eebc1880c2b8241712b0f5d0d92c46d467d7c3a9537bc9c021bf08d7786c0118826ae1855cad0ea0f584f460aea092654d19d9255dd0951d08"
+        },
+        {
+          "vote_id": "p62-sw-vote-verifier-peer",
+          "voter_principal_id": "principal-verifier",
+          "option": "approve_trimmed_hunk",
+          "round_tuple_digest": "7a1dc2afaa11444f1b66f50d4138a6062305e7af86ae3c0476ba1e6bc8cfbe0a",
+          "vote_digest": "74ced0030fb0568cd5820c32ef2ba0fdea66cc5cdb013148d2a66a01dd4dc0be",
+          "voter_public_key_hex": "977d3f7bfd7617c4f7da3858c9402725ca9aba5466115413485b2bfc6d3e1d07",
+          "signature": "04a0e903e7b40ebd83cc01a00234a60e97337db00af642986e8da47f37366dcc07bac1b73768161a5ef28122c86894b2cd2475e6f5072df5b4f86c57f20ef102"
+        }
+      ]
+    },
+    "local_compositor_provenance": {
+      "gateway_mode": "loopback_only",
+      "local_only_enforced": true,
+      "engines": [
+        {
+          "engine_id": "eng_worker2_ollama",
+          "family": "ollama",
+          "model_id": "qwen2.5-coder:32b",
+          "verified_enrollment": true
+        }
+      ],
+      "tiered_routing_used": false,
+      "draft_attempts": 0,
+      "target_verifier_rollbacks": 0,
+      "first_verified_token_ms": null,
+      "draft_generation_ms": null,
+      "hardware_tuple": {
+        "host_os": "win32",
+        "arch": "x64",
+        "device_label": "Deterministic Clean-Machine Fixture",
+        "unified_memory_counted_once": true,
+        "no_universal_chip_claim": true,
+        "gpu_vram_telemetry": "unavailable"
+      }
+    },
+    "record_sha256": "056f4eaf51bdb26e72b8ff23aa5e07d694da48ef6dc0f21d4fdb0b6260d12f1a"
+  },
+  "redaction_manifest": null,
+  "reproduction_spec": {
+    "input_digest": "2a3a091bf8ec28a64fb575abe1c89e23deb68d436b1564c6ca2871050a6d4d15",
+    "artifact_digests": {
+      "tested_tree_sha256": "2167fa81401b64688898b82c1f099a5f02a7744c3e61af169cb2e3dcee59629d",
+      "reviewed_selection_digest": "2167fa81401b64688898b82c1f099a5f02a7744c3e61af169cb2e3dcee59629d"
+    },
+    "reproducible_checks": [
+      "quota-format-unit",
+      "debate-consensus-verified",
+      "hibernation-restore-verified"
+    ],
+    "instructions": "Run npm run verify-phase62-dual-domain-proof from a clean checkout (Browse only · $0, zero remote PR)."
+  },
+  "signer": {
+    "scheme": "ed25519",
+    "id": "phase62-example-only",
+    "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEADUvqcJ7KSP6pn8HDYsOygAcFdSPMHjplopsdyWpRjZM=\n-----END PUBLIC KEY-----"
+  },
+  "envelope_digest": "19ba4eb979f2dfa8dbf6f2c1f226a905bba420d2792300878a580c64882ce6b7",
+  "signature": "bdce2864eddcdfd6557dcbfe8d778fbd31fce92e09469e9a45e6b4b910773348f6b7f4e15f989bf23e57c2b7b882f96da69b6fe2fe9f51297e63e3380a482405"
+}

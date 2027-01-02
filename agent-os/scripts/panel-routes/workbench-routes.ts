@@ -118,6 +118,7 @@ import { handleDesktopEventHistoryRoutes } from './event-history-routes.js';
 import { handleDesktopMachinesEnvironmentsRoutes } from './machines-environments-routes.js';
 import { handleDesktopPhase54FlowRoutes } from './phase54-flow-routes.js';
 import { handleDesktopPhase55ProofRoutes } from './phase55-proof-routes.js';
+import { handleDesktopPhase62ProofRoutes } from './phase62-proof-routes.js';
 import {
   DesktopProcessFlowStreamHub,
   handleDesktopProcessFlowRoutes,
@@ -967,6 +968,19 @@ export async function handleWorkbenchRoutes(
   if (path.startsWith('/api/workbench/phase55/')) {
     if (
       await handleDesktopPhase55ProofRoutes(ctx, {
+        getActiveWorkspaceDir: deps.getActiveWorkspaceDir,
+        operator: deps.operator,
+        getOperatorIdentity: deps.getOperatorIdentity,
+      })
+    ) {
+      return true;
+    }
+  }
+
+  // ── Phase 62 / Sprint 62.0.3 — Proof Pack v3 Read-Only Route (`/api/workbench/phase62/*`) ──
+  if (path.startsWith('/api/workbench/phase62/')) {
+    if (
+      await handleDesktopPhase62ProofRoutes(ctx, {
         getActiveWorkspaceDir: deps.getActiveWorkspaceDir,
         operator: deps.operator,
         getOperatorIdentity: deps.getOperatorIdentity,
