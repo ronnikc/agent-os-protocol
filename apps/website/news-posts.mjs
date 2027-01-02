@@ -9,6 +9,49 @@
 
 export const NEWS_POSTS = [
   {
+    version: '8.6.0',
+    slug: 'v8.6.0',
+    date: '2027-01-02',
+    phase: 'Phase 61 · Minor Release',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v8.6.0: Full-Stack Fleet Convergence, Delivery Record v1.1 & Multi-Tenant Slot Fairness',
+    summary:
+      'v8.6.0 ships Phase 61 ("Full-Stack Fleet Convergence, Delivery Record v1.1 & Multi-Tenant Slot Fairness"): verify backward-compatible Delivery Record v1.1 bundles offline across all 5 independent readers (TypeScript CLI/library, zero-dep Python, Go, Rust, and air-gapped browser /verify/) with additive migration lineage, swarm consensus vote proofs, and local inference provenance while preserving all 18 v1.0 vectors unchanged; enforce identical multi-tenant worker-slot fairness across SQLite WAL v5 and live PostgreSQL 16 (active-only weighted sharing, direct-admission fairness, scheduler-scoped release, atomic v3/v4 to v5 migration with 10-point fault-injected rollback, exclusive restore, monotonic epoch advancement, and lobby-scoped recovery fencing); monitor observed Swarm Protocol clusters, paired-node migration hops, node-local serve-local health, and v1.1 proof directly inside the converged Desktop and Hosted Live Process Flow Canvas; and prove concurrent Software Debate and Non-Code P2P fleets end-to-end with authenticated paired-worker transfer, isolated Linux Docker retests in CI, 0-leak recycled-slot canary zeroization, and mid-flight policy isolation.',
+    whyItMatters:
+      'Up through v8.5.0, elastic worker-slot hibernation, declarative swarm protocols, governed local inference, and cross-organization Delivery Records each operated as strong individual pillars. v8.6.0 fuses them into one verifiable multi-tenant fleet runtime — ensuring a noisy tenant cannot starve active peers, an interrupted SQLite schema upgrade or restore never leaves stale leases writable, and an external reviewer can cryptographically audit migration hops, consensus votes, and local inference metadata offline in any of five languages with zero network access.',
+    highlights: [
+      {
+        title: 'Normative Delivery Record v1.1 & 5-Reader Offline Parity (V9-20, #951, #952, #955)',
+        body: 'Publishes spec/v1.1/delivery-record-v1.1.md and 20 pinned v1.1 golden vectors (keeping all 18 v1.0 vectors untouched) verified identically offline across TypeScript (agent-os verify-delivery), zero-dep Python (library + CLI), Go, Rust, and air-gapped browser /verify/ (connect-src none). Adds optional migration_lineage, swarm_consensus_proof, and local_inference_provenance while preserving 4 separate verdicts (integrity, coverage, freshness, reproduction) and rejecting silent v1.1-to-v1.0 fallback, duplicate JSON keys, unknown closed-object fields, tampered consensus vote proofs, broken lineage, and unmanifested redactions.',
+      },
+      {
+        title: 'Multi-Tenant Worker-Slot Fairness & Atomic SQLite WAL v5 / Live PostgreSQL 16 Migration (V9-21, #953, #955)',
+        body: 'Ships packages/lobby-server/src/fleet-fairness-plane.ts and sqlite-v5-migration.ts enforcing identical multi-tenant fairness on SQLite WAL v5 and live PostgreSQL 16 (CI postgres-governance on postgres:16-alpine with AGENT_OS_REQUIRE_LIVE_POSTGRES=1): active-only weighted sharing (idle weights never distort active peers), direct-admission fairness, scheduler-scoped lease release, conflicting pool reductions, 2-scheduler restart races, 409 RECONCILIATION_REQUIRED outbox fencing, exclusive SQLite writer reservation held across all 10 fault-injected rollback points, exclusive restore retiring pre-restore leases/waiters, monotonic epoch advancement, and lobby-scoped recovery write fencing across restarts.',
+      },
+      {
+        title: 'Converged Live Process Flow Canvas & Observed Fleet Telemetry (V9-21, #953, #955)',
+        body: 'Upgrades Desktop ProcessFlowCanvas.tsx (?view=flow) and Hosted hosted-process-flow.js (/panel/flow) with the observed-only Full-Stack Fleet Convergence strip displaying live Swarm Protocol clusters (via onSnapshot), paired-node migration hops, node-local serve-local health, and Delivery Record v1.1 offline parity with zero inline style attributes and zero unverified fallback claims.',
+      },
+      {
+        title: 'Integrated Cross-Project Fleet Suite & Chrome CDP Verification (V9-20, V9-21, #954, #955)',
+        body: 'Wires npm run verify-phase61 at the front of verify-all, running concurrent Software Adversarial Debate and Non-Code Peer-to-Peer fleets over real authenticated paired-worker transfer under a single-use receiver grant (with isolated Linux Docker retest on Ubuntu CI), strict paired-transport vs node-local serve-local credential isolation, mid-flight tenant revocation and policyEpoch cache eviction, 0-leak recycled-slot canary zeroization, full and recipient-scoped generated Delivery Record v1.1 verification across all 5 offline readers, and Headless Chrome CDP checks at 1440x900 and 390x844 (0px overflow, 0 CSP/console errors).',
+      },
+    ],
+    disclosures: [
+      {
+        label: 'Honest six-class evidence boundaries & Astra independent review',
+        text: 'Phase 61 PRs #951-#954 and Astra independent review & remediation PR #955 (b5d97056, merged onto main at fe20d1ab) passed all 20 PR workflows across Ubuntu and Windows verify-all, Rust, Go, zero-dep Python audit, live PostgreSQL 16 (AGENT_OS_REQUIRE_LIVE_POSTGRES=1), projects-chromium, macos-port-check, ci-policy, and security audits. The integrated fleet suite executes scripted Debate and P2P runs with simulated local inference, authenticated loopback paired transfer, and an isolated Linux Docker retest in Ubuntu CI. Post-merge deployment verification on fe20d1ab and release/v8.6.0 candidate checks complete before release cut/tag/publication per RELEASING.md.',
+      },
+      {
+        label: 'Separate tracks preserved (V9-24)',
+        text: 'SignPath Foundation declined Windows OSS signing (no reapplication pending); Windows Authenticode publisher certificate, Apple Developer Program notarization, production Tauri updater signing, Microsoft Store MSIX, live external provider trials, live physical multi-machine execution, physical AMD Ryzen AI Max+ 392 / Radeon 8060S checks (O1-O8), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restrictions, locked Phase 38-42 docs, and Draft PRs #647 & #781 remain separate tracks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase61 && npm run verify-ui && npm run verify-release-workflows && npm run verify-all',
+    tags: ['v8.6.0', 'Minor Release', 'Phase 61', 'Fleet Convergence', 'Delivery Record v1.1', '5-Reader Parity', 'Slot Fairness', 'SQLite WAL v5', 'PostgreSQL 16', 'Atomic Migration', 'Process Flow'],
+  },
+  {
     version: '8.5.0',
     slug: 'v8.5.0',
     date: '2027-01-01',

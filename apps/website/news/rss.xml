@@ -6,7 +6,25 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Fri, 01 Jan 2027 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Sat, 02 Jan 2027 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v8.6.0: Full-Stack Fleet Convergence, Delivery Record v1.1 &amp; Multi-Tenant Slot Fairness</title>
+      <link>https://agent-os-protocol.com/news/v8.6.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v8.6.0.html</guid>
+      <pubDate>Sat, 02 Jan 2027 12:00:00 GMT</pubDate>
+      <description>v8.6.0 ships Phase 61 (&quot;Full-Stack Fleet Convergence, Delivery Record v1.1 &amp; Multi-Tenant Slot Fairness&quot;): verify backward-compatible Delivery Record v1.1 bundles offline across all 5 independent readers (TypeScript CLI/library, zero-dep Python, Go, Rust, and air-gapped browser /verify/) with additive migration lineage, swarm consensus vote proofs, and local inference provenance while preserving all 18 v1.0 vectors unchanged; enforce identical multi-tenant worker-slot fairness across SQLite WAL v5 and live PostgreSQL 16 (active-only weighted sharing, direct-admission fairness, scheduler-scoped release, atomic v3/v4 to v5 migration with 10-point fault-injected rollback, exclusive restore, monotonic epoch advancement, and lobby-scoped recovery fencing); monitor observed Swarm Protocol clusters, paired-node migration hops, node-local serve-local health, and v1.1 proof directly inside the converged Desktop and Hosted Live Process Flow Canvas; and prove concurrent Software Debate and Non-Code P2P fleets end-to-end with authenticated paired-worker transfer, isolated Linux Docker retests in CI, 0-leak recycled-slot canary zeroization, and mid-flight policy isolation. Up through v8.5.0, elastic worker-slot hibernation, declarative swarm protocols, governed local inference, and cross-organization Delivery Records each operated as strong individual pillars. v8.6.0 fuses them into one verifiable multi-tenant fleet runtime — ensuring a noisy tenant cannot starve active peers, an interrupted SQLite schema upgrade or restore never leaves stale leases writable, and an external reviewer can cryptographically audit migration hops, consensus votes, and local inference metadata offline in any of five languages with zero network access.</description>
+      <category>v8.6.0</category>
+      <category>Minor Release</category>
+      <category>Phase 61</category>
+      <category>Fleet Convergence</category>
+      <category>Delivery Record v1.1</category>
+      <category>5-Reader Parity</category>
+      <category>Slot Fairness</category>
+      <category>SQLite WAL v5</category>
+      <category>PostgreSQL 16</category>
+      <category>Atomic Migration</category>
+      <category>Process Flow</category>
+    </item>
     <item>
       <title>Agent OS Protocol v8.5.0: Unified Local Inference Compositor, Tiered Target-Verified Routing &amp; 8-Key Prefix/KV Continuity</title>
       <link>https://agent-os-protocol.com/news/v8.5.0.html</link>

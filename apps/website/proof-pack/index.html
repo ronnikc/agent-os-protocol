@@ -120,7 +120,7 @@
       <div>
         <p class="p41-menu-group-label">Trust, Proof Pack &amp; Wallet</p>
         <ul class="p41-menu-list">
-          <li><a href="/proof-pack/" aria-current="page">v8.5.0 Proof Pack</a></li>
+          <li><a href="/proof-pack/" aria-current="page">v8.6.0 Proof Pack</a></li>
           <li><a href="/trust/">Trust &amp; Evidence</a></li>
           <li><a href="/verify/">Offline Verifier</a></li>
           <li><a href="/mainnet-proof/">Mainnet Proof Pilot</a></li>
@@ -138,13 +138,13 @@
       <span aria-hidden="true">/</span>
       <a href="/trust/">Trust &amp; Evidence</a>
       <span aria-hidden="true">/</span>
-      <span aria-current="page">v8.5.0 Proof Pack</span>
+      <span aria-current="page">v8.6.0 Proof Pack</span>
     </nav>
 
     <section class="p41-page-hero">
       <div class="p41-meta-row">
-        <span class="p41-tag mint">Latest Release: v8.5.0</span>
-        <span class="p41-tag">Phase 47–60 Verified Evidence (#940–#947)</span>
+        <span class="p41-tag mint">Latest Release: v8.6.0</span>
+        <span class="p41-tag">Phase 47–61 Verified Evidence (#951–#955)</span>
         <span class="p41-tag">Apache-2.0 · Browse only · $0 Default</span>
       </div>
       <h1 class="p38-h1">Public Proof Pack</h1>
@@ -226,6 +226,10 @@
 01:07:09 (UTC+7) — Late Windows timeout on earlier revision d07ea7e4 (+94s after reviewed pass)
 01:27:28 (UTC+7) — Windows passed on merged revision e567cd8f
 01:30:10 (UTC+7) — Deployment finished — awaiting live probe per service</pre>
+      <div class="p41-section-gap">
+        <h3 class="p38-h3">Phase 61 (v8.6.0) Full-Stack Fleet Convergence, Delivery Record v1.1 &amp; Multi-Tenant Slot Fairness (<a href="/features/#showcase/fleet-convergence">Fleet Convergence Tour</a> · <a href="/verify/">Air-Gapped v1.1 Verifier</a>)</h3>
+        <p class="p38-muted">Verified across implementation PRs <code>#951</code>–<code>#954</code> and Astra independent review &amp; remediation PR <code>#955</code> (<code>b5d97056</code>, merged onto <code>main</code> at <code>fe20d1ab</code> across 20/20 PR workflows covering Ubuntu &amp; Windows <code>verify-all</code>, Rust Ubuntu/Windows, Go Ubuntu/Windows, zero-dep Python security audit, live PostgreSQL 16 <code>postgres-governance</code> with <code>AGENT_OS_REQUIRE_LIVE_POSTGRES=1</code>, <code>projects-chromium</code>, <code>macos-port-check</code>, <code>ci-policy</code>, and Chromium CDP at <code>1440×900</code> and <code>390×844</code> with <code>0px</code> overflow, zero inline style attributes, and <code>0</code> CSP/console errors): publishes normative <code>spec/v1.1/delivery-record-v1.1.md</code> and 20 pinned <code>v1.1</code> vectors (all 18 <code>v1.0</code> vectors unchanged) verified identically offline across all 5 readers (TypeScript <code>agent-os verify-delivery</code>, zero-dep Python library &amp; CLI, Go, Rust, and air-gapped <code>/verify/</code>) with optional <code>migration_lineage</code>, <code>swarm_consensus_proof</code>, and <code>local_inference_provenance</code>, strict non-fallback, duplicate-key/closed-object validation, and 4 separate verdicts; enforces identical multi-tenant worker-slot fairness across SQLite WAL <code>v5</code> and live PostgreSQL 16 (active-only weighted sharing, direct-admission fairness, scheduler-scoped release, atomic <code>v3/v4 → v5</code> migration holding writer reservation across all 10 fault-injected rollback points, exclusive restore retiring pre-restore leases/waiters, monotonic epoch advancement, and lobby-scoped recovery fencing); converges Desktop and Hosted Live Process Flow views with observed-only Swarm Protocol clusters, migration hops, node-local <code>serve-local</code> health, and <code>v1.1</code> proof; and exercises concurrent Software Debate &amp; Non-Code P2P fleets over authenticated paired-worker transfer (with isolated Linux Docker retest in Ubuntu CI), <code>0</code>-leak recycled-slot canary zeroization, and mid-flight policy isolation. Scripted fleet runs, simulated inference, post-merge deployment verification, and parallel signing/hardware tracks (<code>V9-24</code>, <code>O1</code>–<code>O8</code>) remain honestly labeled. Command: <code>npm run verify-phase61</code>.</p>
+      </div>
       <div class="p41-section-gap">
         <h3 class="p38-h3">Phase 60 (v8.5.0) Unified Local Inference Compositor &amp; Cross-Engine Control Plane (<a href="/features/#showcase/local-compositor">Local Compositor Tour</a>)</h3>
         <p class="p38-muted">Verified across implementation PRs <code>#941</code>–<code>#944</code> and Astra independent review &amp; remediation PR <code>#946</code> (<code>dee45ef0</code> / <code>df1889c6</code>, Verify <code>53152711374</code>, Rust <code>53152711364</code>, Go <code>53152711365</code>, Audits <code>53152711400</code>, merged at <code>f9781a92</code>; post-merge Deploy sites <code>53161446816</code> on <code>main</code> <code>83c8e30a</code> across Ubuntu &amp; Windows <code>verify-all</code>, Rust, Go, PostgreSQL 16 governance, Chromium CDP at <code>1440×900</code> and <code>390×844</code> with <code>0px</code> overflow, zero inline style attributes, and <code>0</code> CSP/console errors): delivers the governed OpenAI-compatible loopback gateway <code>agent-os serve-local</code> across 7 local engine families (Ollama, LM Studio, <code>llama.cpp</code>, vLLM, SGLang, MLX, Unsloth) with bounded read-only discovery strictly separated from operator-enrolled engines, loopback auth/Host/Origin/scope/413/429 enforcement, SSRF/lookalike/DNS-rebinding/redirect refusal, pinned capability checks (<code>422</code>), chunk-boundary SSE streaming with zero silent replay, pre-stream drain failover, and fail-closed <code>503 LOCAL_ENGINE_UNAVAILABLE</code> under <code>local_only</code>; delivers tiered small-vs-large local routing keeping speculative drafts strictly private until target-verified (clean rollback with zero downstream side effects, post-async revocation recheck, separate <code>draftGenerationMs</code> vs <code>firstVerifiedTokenMs</code>, <code>noUniversalChipClaim: true</code>, <code>sharedMemoryCountedOnce: true</code>) and an 8-key isolated Prefix/KV-Continuity bridge (<code>0</code> cross-tenant or prefix-mismatch leaks, instant invalidation, explicit <code>fallback_recompute</code> &amp; <code>unsupported</code> adapter disclosures); and wires strict-CSP Desktop <code>LocalCompositorPanel</code>, live Process Flow footer &amp; Tauri Tray telemetry (<code>tray.rs</code>), and <code>agent-os doctor</code> 7-engine readiness checks. Physical AMD Ryzen AI Max+ 392 / Radeon 8060S, NVIDIA CUDA, and Apple Silicon MLX numbers remain honestly <code>unverified</code> (<code>unavailable</code> GPU telemetry); parallel signing tracks and physical checks (<code>V9-24</code>, <code>O1</code>–<code>O8</code>) remain honestly <code>Pending</code>. Command: <code>npm run verify-phase60</code>.</p>

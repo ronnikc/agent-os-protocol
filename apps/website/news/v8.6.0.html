@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <title>Agent OS Protocol v8.6.0: Full-Stack Fleet Convergence, Delivery Record v1.1 &amp; Multi-Tenant Slot Fairness | Agent OS Protocol</title>
+  <meta name="description" content="v8.6.0 ships Phase 61 (&quot;Full-Stack Fleet Convergence, Delivery Record v1.1 &amp; Multi-Tenant Slot Fairness&quot;): verify backward-compatible Delivery Record v1.1…">
+  <link rel="canonical" href="https://agent-os-protocol.com/news/v8.6.0.html">
+  <link rel="alternate" type="application/rss+xml" title="Agent OS Protocol — Release News" href="https://agent-os-protocol.com/news/rss.xml">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://agent-os-protocol.com/news/v8.6.0.html">
+  <meta property="og:title" content="Agent OS Protocol v8.6.0: Full-Stack Fleet Convergence, Delivery Record v1.1 &amp; Multi-Tenant…">
+  <meta property="og:description" content="v8.6.0 ships Phase 61 (&quot;Full-Stack Fleet Convergence, Delivery Record v1.1 &amp; Multi-Tenant Slot Fairness&quot;): verify backward-compatible Delivery Record v1.1…">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
+  <meta property="article:published_time" content="2027-01-02T12:00:00Z">
+  <meta property="article:modified_time" content="2027-01-02T12:00:00Z">
+  <meta property="article:author" content="https://agent-os-protocol.com/">
+  <meta property="article:section" content="Releases">
+  <meta property="article:tag" content="v8.6.0">
+  <meta property="article:tag" content="Minor Release">
+  <meta property="article:tag" content="Phase 61">
+  <meta property="article:tag" content="Fleet Convergence">
+  <meta property="article:tag" content="Delivery Record v1.1">
+  <meta property="article:tag" content="5-Reader Parity">
+  <meta property="article:tag" content="Slot Fairness">
+  <meta property="article:tag" content="SQLite WAL v5">
+  <meta property="article:tag" content="PostgreSQL 16">
+  <meta property="article:tag" content="Atomic Migration">
+  <meta property="article:tag" content="Process Flow">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
+  <meta name="twitter:title" content="Agent OS Protocol v8.6.0: Full-Stack Fleet Convergence, Delivery Record v1.1 &amp; Multi-Tenant…">
+  <meta name="twitter:description" content="v8.6.0 ships Phase 61 (&quot;Full-Stack Fleet Convergence, Delivery Record v1.1 &amp; Multi-Tenant Slot Fairness&quot;): verify backward-compatible Delivery Record v1.1…">
+  <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta name="twitter:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/site-shell.css?v=8.0.2">
+  <link rel="stylesheet" href="/verify/verifier.css">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "mainEntityOfPage": {
+    "@type": "WebPage",
+    "@id": "https://agent-os-protocol.com/news/v8.6.0.html"
+  },
+  "headline": "Agent OS Protocol v8.6.0: Full-Stack Fleet Convergence, Delivery Record v1.1 & Multi-Tenant Slot Fairness",
+  "description": "v8.6.0 ships Phase 61 (\"Full-Stack Fleet Convergence, Delivery Record v1.1 & Multi-Tenant Slot Fairness\"): verify backward-compatible Delivery Record v1.1 bundles offline across all 5 independent readers (TypeScript CLI/library, zero-dep Python, Go, Rust, and air-gapped browser /verify/) with additive migration lineage, swarm consensus vote proofs, and local inference provenance while preserving all 18 v1.0 vectors unchanged; enforce identical multi-tenant worker-slot fairness across SQLite WAL v5 and live PostgreSQL 16 (active-only weighted sharing, direct-admission fairness, scheduler-scoped release, atomic v3/v4 to v5 migration with 10-point fault-injected rollback, exclusive restore, monotonic epoch advancement, and lobby-scoped recovery fencing); monitor observed Swarm Protocol clusters, paired-node migration hops, node-local serve-local health, and v1.1 proof directly inside the converged Desktop and Hosted Live Process Flow Canvas; and prove concurrent Software Debate and Non-Code P2P fleets end-to-end with authenticated paired-worker transfer, isolated Linux Docker retests in CI, 0-leak recycled-slot canary zeroization, and mid-flight policy isolation.",
+  "image": {
+    "@type": "ImageObject",
+    "url": "https://agent-os-protocol.com/images/og-card.jpg",
+    "width": 1200,
+    "height": 630
+  },
+  "datePublished": "2027-01-02T12:00:00Z",
+  "dateModified": "2027-01-02T12:00:00Z",
+  "url": "https://agent-os-protocol.com/news/v8.6.0.html",
+  "author": {
+    "@type": "Organization",
+    "name": "Agent OS Protocol / R Digital",
+    "url": "https://agent-os-protocol.com"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "R Digital",
+    "url": "https://r-digital.tech/"
+  },
+  "keywords": "v8.6.0, Minor Release, Phase 61, Fleet Convergence, Delivery Record v1.1, 5-Reader Parity, Slot Fairness, SQLite WAL v5, PostgreSQL 16, Atomic Migration, Process Flow"
+}
+  </script>
+</head>
+<body>
+  <a class="p38-skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="p41-site-header">
+    <div class="p41-header-inner">
+      <a class="p41-brand" href="/">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+          <defs>
+            <linearGradient id="p41-g1" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+            <linearGradient id="p41-g2" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+            <linearGradient id="p41-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+            <linearGradient id="p41-g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+          </defs>
+          <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#p41-g4)"/>
+          <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#p41-g1)"/>
+          <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#p41-g2)"/>
+          <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#p41-g3)"/>
+          <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#p41-g2)"/>
+          <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#p41-g1)"/>
+          <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+        </svg>
+        <span class="p41-brand-text">Agent OS Protocol</span>
+      </a>
+      <nav class="p41-nav" aria-label="Primary navigation">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a>
+        <a href="/launch/">Create</a>
+        <a href="/agent-os-wallet/">Wallet</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/resources/">Resources</a>
+        <a href="/news/">News</a>
+      </nav>
+      <div class="p41-header-actions">
+        <a class="p41-github-link" href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub <span class="sr-only">(opens in a new tab)</span></a>
+        <a class="p41-download-link" href="/download/">Download</a>
+        <button id="p41-site-menu-btn" type="button" class="p41-menu-btn" aria-haspopup="dialog" aria-controls="p41-site-menu-dialog" aria-expanded="false">Site menu</button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="p41-site-menu-dialog" class="p41-menu-dialog" aria-labelledby="p41-menu-title">
+    <div class="p41-menu-dialog-inner">
+      <div class="p41-menu-head">
+        <h2 id="p41-menu-title">Site menu</h2>
+        <button type="button" class="p41-menu-close" data-p41-menu-close>Close</button>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Primary destinations</p>
+        <ul class="p41-menu-list">
+          <li><a href="/">Home</a></li>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/catalog/">Catalog</a></li>
+          <li><a href="/quickstart/">Quickstart</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
+          <li><a href="/launch/">Create</a></li>
+          <li><a href="/agent-os-wallet/">Agent OS Wallet</a></li>
+          <li><a href="/services/">Services</a></li>
+          <li><a href="/marketplace/">Marketplace</a></li>
+          <li><a href="/resources/">Resources</a></li>
+          <li><a href="/download/">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Trust, Wallet &amp; News</p>
+        <ul class="p41-menu-list">
+          <li><a href="/trust/">Trust &amp; Evidence</a></li>
+          <li><a href="/verify/">Offline Verifier</a></li>
+          <li><a href="/wallet/">Wallet Guide</a></li>
+          <li><a href="/news/">Release News</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer">Guest Panel</a></li>
+          <li><a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <main id="main-content" class="p41-page">
+    <nav class="p41-breadcrumbs" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <a href="/news/">News</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">v8.6.0</span>
+    </nav>
+
+    <article class="p41-release-hero">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">v8.6.0</span>
+        <span class="p41-tag">Phase 61 · Minor Release</span>
+        <time class="p41-tag" datetime="2027-01-02">January 2, 2027</time>
+        <span class="p41-tag">4 min read</span>
+      </div>
+      <h1 class="p38-h1">Agent OS Protocol v8.6.0: Full-Stack Fleet Convergence, Delivery Record v1.1 &amp; Multi-Tenant Slot Fairness</h1>
+      <p class="p41-release-lead">v8.6.0 ships Phase 61 (&quot;Full-Stack Fleet Convergence, Delivery Record v1.1 &amp; Multi-Tenant Slot Fairness&quot;): verify backward-compatible Delivery Record v1.1 bundles offline across all 5 independent readers (TypeScript CLI/library, zero-dep Python, Go, Rust, and air-gapped browser /verify/) with additive migration lineage, swarm consensus vote proofs, and local inference provenance while preserving all 18 v1.0 vectors unchanged; enforce identical multi-tenant worker-slot fairness across SQLite WAL v5 and live PostgreSQL 16 (active-only weighted sharing, direct-admission fairness, scheduler-scoped release, atomic v3/v4 to v5 migration with 10-point fault-injected rollback, exclusive restore, monotonic epoch advancement, and lobby-scoped recovery fencing); monitor observed Swarm Protocol clusters, paired-node migration hops, node-local serve-local health, and v1.1 proof directly inside the converged Desktop and Hosted Live Process Flow Canvas; and prove concurrent Software Debate and Non-Code P2P fleets end-to-end with authenticated paired-worker transfer, isolated Linux Docker retests in CI, 0-leak recycled-slot canary zeroization, and mid-flight policy isolation.</p>
+      <div class="p41-cta-row">
+        <a href="/download/" class="p41-btn-primary">Download v8.6.0 Desktop →</a>
+        <a href="https://lobby.agent-os-protocol.com/" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Try Hosted Web Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v8.6.0" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Release</a>
+        
+        
+      </div>
+      <div class="p41-meta-row p41-release-tags" role="group" aria-label="Browse related release notes by tag">
+        <a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=v8.6.0">v8.6.0</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Minor%20Release">Minor Release</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Phase%2061">Phase 61</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Fleet%20Convergence">Fleet Convergence</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Delivery%20Record%20v1.1">Delivery Record v1.1</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=5-Reader%20Parity">5-Reader Parity</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Slot%20Fairness">Slot Fairness</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=SQLite%20WAL%20v5">SQLite WAL v5</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=PostgreSQL%2016">PostgreSQL 16</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Atomic%20Migration">Atomic Migration</a><a class="p41-tag-btn p41-news-tag-link" href="/news/?tag=Process%20Flow">Process Flow</a>
+      </div>
+    </article>
+
+    <section class="p41-card p41-release-why p41-section-gap">
+      <h2 class="p38-h2">Why It Matters</h2>
+      <p>Up through v8.5.0, elastic worker-slot hibernation, declarative swarm protocols, governed local inference, and cross-organization Delivery Records each operated as strong individual pillars. v8.6.0 fuses them into one verifiable multi-tenant fleet runtime — ensuring a noisy tenant cannot starve active peers, an interrupted SQLite schema upgrade or restore never leaves stale leases writable, and an external reviewer can cryptographically audit migration hops, consensus votes, and local inference metadata offline in any of five languages with zero network access.</p>
+    </section>
+
+    <section class="p41-section-gap">
+      <h2 class="p38-h2 p41-release-section-head">What Shipped in v8.6.0</h2>
+      <div class="p41-release-highlights">
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">01 · Highlight</span>
+            <h3 class="p38-h3">Normative Delivery Record v1.1 &amp; 5-Reader Offline Parity (V9-20, #951, #952, #955)</h3>
+            <p>Publishes spec/v1.1/delivery-record-v1.1.md and 20 pinned v1.1 golden vectors (keeping all 18 v1.0 vectors untouched) verified identically offline across TypeScript (agent-os verify-delivery), zero-dep Python (library + CLI), Go, Rust, and air-gapped browser /verify/ (connect-src none). Adds optional migration_lineage, swarm_consensus_proof, and local_inference_provenance while preserving 4 separate verdicts (integrity, coverage, freshness, reproduction) and rejecting silent v1.1-to-v1.0 fallback, duplicate JSON keys, unknown closed-object fields, tampered consensus vote proofs, broken lineage, and unmanifested redactions.</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">02 · Highlight</span>
+            <h3 class="p38-h3">Multi-Tenant Worker-Slot Fairness &amp; Atomic SQLite WAL v5 / Live PostgreSQL 16 Migration (V9-21, #953, #955)</h3>
+            <p>Ships packages/lobby-server/src/fleet-fairness-plane.ts and sqlite-v5-migration.ts enforcing identical multi-tenant fairness on SQLite WAL v5 and live PostgreSQL 16 (CI postgres-governance on postgres:16-alpine with AGENT_OS_REQUIRE_LIVE_POSTGRES=1): active-only weighted sharing (idle weights never distort active peers), direct-admission fairness, scheduler-scoped lease release, conflicting pool reductions, 2-scheduler restart races, 409 RECONCILIATION_REQUIRED outbox fencing, exclusive SQLite writer reservation held across all 10 fault-injected rollback points, exclusive restore retiring pre-restore leases/waiters, monotonic epoch advancement, and lobby-scoped recovery write fencing across restarts.</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">03 · Highlight</span>
+            <h3 class="p38-h3">Converged Live Process Flow Canvas &amp; Observed Fleet Telemetry (V9-21, #953, #955)</h3>
+            <p>Upgrades Desktop ProcessFlowCanvas.tsx (?view=flow) and Hosted hosted-process-flow.js (/panel/flow) with the observed-only Full-Stack Fleet Convergence strip displaying live Swarm Protocol clusters (via onSnapshot), paired-node migration hops, node-local serve-local health, and Delivery Record v1.1 offline parity with zero inline style attributes and zero unverified fallback claims.</p>
+          </article>
+          <article class="p41-card p41-release-highlight">
+            <span class="p41-release-highlight-num">04 · Highlight</span>
+            <h3 class="p38-h3">Integrated Cross-Project Fleet Suite &amp; Chrome CDP Verification (V9-20, V9-21, #954, #955)</h3>
+            <p>Wires npm run verify-phase61 at the front of verify-all, running concurrent Software Adversarial Debate and Non-Code Peer-to-Peer fleets over real authenticated paired-worker transfer under a single-use receiver grant (with isolated Linux Docker retest on Ubuntu CI), strict paired-transport vs node-local serve-local credential isolation, mid-flight tenant revocation and policyEpoch cache eviction, 0-leak recycled-slot canary zeroization, full and recipient-scoped generated Delivery Record v1.1 verification across all 5 offline readers, and Headless Chrome CDP checks at 1440x900 and 390x844 (0px overflow, 0 CSP/console errors).</p>
+          </article>
+      </div>
+    </section>
+
+    <section class="p41-card p41-release-disclosures p41-section-gap" aria-labelledby="release-disclosures-title">
+      <h2 id="release-disclosures-title" class="p38-h2">Release Scope &amp; Honest Disclosures</h2>
+      <ul class="p41-release-disclosure-list">
+        <li><strong>Honest six-class evidence boundaries &amp; Astra independent review:</strong> Phase 61 PRs #951-#954 and Astra independent review &amp; remediation PR #955 (b5d97056, merged onto main at fe20d1ab) passed all 20 PR workflows across Ubuntu and Windows verify-all, Rust, Go, zero-dep Python audit, live PostgreSQL 16 (AGENT_OS_REQUIRE_LIVE_POSTGRES=1), projects-chromium, macos-port-check, ci-policy, and security audits. The integrated fleet suite executes scripted Debate and P2P runs with simulated local inference, authenticated loopback paired transfer, and an isolated Linux Docker retest in Ubuntu CI. Post-merge deployment verification on fe20d1ab and release/v8.6.0 candidate checks complete before release cut/tag/publication per RELEASING.md.</li>
+        <li><strong>Separate tracks preserved (V9-24):</strong> SignPath Foundation declined Windows OSS signing (no reapplication pending); Windows Authenticode publisher certificate, Apple Developer Program notarization, production Tauri updater signing, Microsoft Store MSIX, live external provider trials, live physical multi-machine execution, physical AMD Ryzen AI Max+ 392 / Radeon 8060S checks (O1-O8), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, Mainnet Fizzl Pay quote-only restrictions, locked Phase 38-42 docs, and Draft PRs #647 &amp; #781 remain separate tracks.</li>
+      </ul>
+    </section>
+
+    <section class="p41-card p41-section-gap">
+      <h2 class="p38-h2">Verify &amp; Explore</h2>
+      <p>Every capability in <strong>v8.6.0</strong> is backed by automated deterministic verification gates:</p>
+      <pre class="p41-pre"><code>npm run verify-phase61 &amp;&amp; npm run verify-ui &amp;&amp; npm run verify-release-workflows &amp;&amp; npm run verify-all</code></pre>
+      <div class="p41-cta-row">
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v8.6.0" class="p41-btn-primary" target="_blank" rel="noopener noreferrer">View GitHub Release v8.6.0</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/CHANGELOG.md" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Full Changelog</a>
+        <a href="/news/" class="p41-btn-secondary">← All Release News</a>
+      </div>
+    </section>
+
+    <nav class="p41-cta-row" aria-label="Release navigation">
+      <a class="p41-btn-secondary" href="/news/v8.5.0.html">← Previous: v8.5.0</a>
+    </nav>
+  </main>
+
+  <footer class="p41-site-footer">
+    <div class="p41-footer-inner">
+      <nav class="p41-footer-nav" aria-label="Project resources">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog (315)</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="/download/">Download</a>
+        <a href="/launch/">Create Agent</a>
+        <a href="/agent-os-wallet/">Agent OS Wallet</a>
+        <a href="/wallet/">Wallet Guide</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/trust/">Trust &amp; Evidence</a>
+        <a href="/verify/">Verify Proof</a>
+        <a href="/news/">News</a>
+        <a href="/news/rss.xml">RSS Feed</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-footer-meta">
+        <div>
+          <p>Agent OS Protocol is open source under the Apache License 2.0. Release announcements document shipped versions separately from engineering plans.</p>
+          <p>Copyright © 2026 R Digital. All rights reserved.</p>
+        </div>
+        <a class="p41-footer-credit" href="https://r-digital.tech/" target="_blank" rel="noopener noreferrer">
+          <img src="/images/r-digital-logo.svg" alt="" width="24" height="24">
+          <span>Powered by R Digital</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/shared/site-shell.js"></script>
+</body>
+</html>
